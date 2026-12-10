@@ -1,0 +1,47 @@
+"use strict";
+Object.assign(window.QBANK.FACTS, {
+  "English": [
+    ["Choose the correct word: She ___ to school every day.", "goes", "go", "going", "gone", "A singular subject takes the verb with -s: she goes."],
+    ["What is the plural of 'child'?", "children", "childs", "childes", "childrens", "Child has an irregular plural."],
+    ["What is the opposite of 'ancient'?", "modern", "old", "historic", "antique", "Ancient means very old; modern is the opposite."],
+    ["Which is a synonym of 'happy'?", "joyful", "sad", "angry", "tired", "Joyful means full of happiness."],
+    ["Identify the noun: 'The dog barked loudly.'", "dog", "barked", "loudly", "the", "A noun names a person, place, thing or animal."],
+    ["Which sentence is correct?", "I have finished my homework.", "I has finished my homework.", "I finish my homework yesterday.", "I am finish my homework.", "'Have' goes with 'I' in the present perfect."],
+    ["What is the past tense of 'write'?", "wrote", "writed", "written", "writes", "Write, wrote, written."],
+    ["Which word is an adjective? 'A tall building'", "tall", "a", "building", "none", "An adjective describes a noun."],
+    ["What is the plural of 'mouse' (the animal)?", "mice", "mouses", "mices", "mouse", "Mouse becomes mice."],
+    ["Fill in the blank: He is ___ honest man.", "an", "a", "the", "no article", "Use 'an' before a vowel sound: honest starts with a silent h."],
+    ["Which is the correct spelling?", "necessary", "neccessary", "necesary", "neccesary", "Necessary has one c and two s."],
+    ["What is an 'antonym'?", "A word with the opposite meaning", "A word with the same meaning", "A word that sounds the same", "A describing word", "Hot and cold are antonyms."],
+    ["Which punctuation mark ends a question?", "?", ".", "!", ",", "A question mark ends a question."],
+    ["Fill in the blank: They ___ playing cricket now.", "are", "is", "was", "be", "'They' takes 'are' in the present continuous."],
+    ["What is the meaning of the idiom 'a piece of cake'?", "Something very easy", "A tasty dessert", "A small amount", "A hard task", "It means something that is easy to do."],
+    ["Which word is a verb? 'Birds fly high.'", "fly", "birds", "high", "none", "A verb shows action."],
+    ["What is the comparative form of 'good'?", "better", "gooder", "best", "more good", "Good, better, best."],
+    ["Choose the correct preposition: The book is ___ the table.", "on", "in", "at", "by", "'On' shows a surface."],
+    ["Which of these is a conjunction?", "because", "quickly", "table", "green", "Conjunctions join clauses."],
+    ["What is the synonym of 'big'?", "large", "tiny", "thin", "weak", "Large means big."]
+  ],
+  "Social Science": [
+    ["Who was the first Mughal emperor of India?", "Babur", "Akbar", "Humayun", "Shah Jahan", "Babur founded the Mughal empire in 1526."],
+    ["In which year was the First Battle of Panipat fought?", "1526", "1556", "1761", "1857", "Babur defeated Ibrahim Lodi in 1526."],
+    ["Who was the leader of the Salt March (Dandi March) in 1930?", "Mahatma Gandhi", "Jawaharlal Nehru", "Subhas Chandra Bose", "Sardar Patel", "Gandhi walked to Dandi to break the salt law."],
+    ["Who gave the slogan 'Jai Jawan Jai Kisan'?", "Lal Bahadur Shastri", "Jawaharlal Nehru", "Indira Gandhi", "Sardar Patel", "Shastri gave it in 1965."],
+    ["Which is the longest river of Rajasthan that flows through Kota?", "Chambal", "Luni", "Banas", "Sabarmati", "The Chambal is a major river of the state."],
+    ["Who was the founder of the Maurya Empire?", "Chandragupta Maurya", "Ashoka", "Bindusara", "Harsha", "Chandragupta founded it around 321 BCE."],
+    ["What is the Tropic of Cancer's latitude?", "23.5° N", "0°", "23.5° S", "66.5° N", "It passes through Rajasthan, among other Indian states."],
+    ["Which soil is best for growing cotton?", "Black soil", "Red soil", "Alluvial soil", "Laterite soil", "Black (regur) soil holds moisture well."],
+    ["Who was the first President of India?", "Dr Rajendra Prasad", "Dr S. Radhakrishnan", "Zakir Husain", "V. V. Giri", "He served from 1950 to 1962."],
+    ["Which movement began in 1942 with the call 'Do or Die'?", "Quit India Movement", "Non-Cooperation Movement", "Civil Disobedience Movement", "Swadeshi Movement", "Gandhi gave the call in August 1942."],
+    ["What is the capital of Maharashtra?", "Mumbai", "Pune", "Nagpur", "Nashik", "Mumbai is the state capital."],
+    ["Which is the lowest layer of the atmosphere?", "Troposphere", "Stratosphere", "Mesosphere", "Thermosphere", "Weather happens in the troposphere."],
+    ["Who started the Revolt of 1857 at Meerut?", "Indian soldiers (sepoys)", "Farmers of Bengal", "Princes of Rajasthan", "British officers", "It began as a sepoy mutiny."],
+    ["Which Article of the Indian Constitution gives the Right to Equality?", "Article 14", "Article 19", "Article 21", "Article 32", "Article 14 guarantees equality before law."],
+    ["Which is the largest continent in the world?", "Asia", "Africa", "Europe", "North America", "Asia is the largest by area and population."],
+    ["Which dam is built on the Narmada river?", "Sardar Sarovar Dam", "Bhakra Nangal Dam", "Hirakud Dam", "Tehri Dam", "It is in Gujarat."],
+    ["What is the main crop of Punjab?", "Wheat", "Tea", "Coffee", "Jute", "Punjab is a leading wheat producer."],
+    ["Who was known as the Iron Man of India?", "Sardar Vallabhbhai Patel", "Lal Bahadur Shastri", "Subhas Chandra Bose", "Bal Gangadhar Tilak", "Patel united the princely states."],
+    ["What is the full form of GDP?", "Gross Domestic Product", "General Domestic Price", "Gross Daily Profit", "Grand Domestic Product", "GDP measures a country's total output."],
+    ["Which city is the chief city of Rajasthan's Hadoti region?", "Kota", "Ajmer", "Alwar", "Sikar", "Kota is the main city of Hadoti."]
+  ]
+});

@@ -1,0 +1,225 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Padhai Desk</title>
+<meta name="description" content="A study desk for students: focus timer, task planner, built-in tutor with 12,000+ answers, quizzes, streaks and XP.">
+<meta name="theme-color" content="#16382c">
+<meta name="color-scheme" content="light dark">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<meta property="og:type" content="website">
+<meta property="og:title" content="Padhai Desk">
+<meta property="og:description" content="Focus timer, task planner, built-in tutor and quizzes in one study desk.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,600;12..96,700&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@500&display=swap">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<noscript><p style="padding:24px;font-family:sans-serif">Padhai Desk needs JavaScript to run.</p></noscript>
+<div class="app">
+  <nav class="tabs" aria-label="Sections">
+    <div class="brand">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 6.5C10 5 7 4.5 4 5v13c3-.5 6 0 8 1.5 2-1.5 5-2 8-1.5V5c-3-.5-6 0-8 1.5Z"/><path d="M12 6.5V19.5"/></svg>
+      Padhai Desk
+    </div>
+    <a href="#today" data-view="today"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="13" r="8"/><path d="M12 9v4l2.5 2M9.5 3h5"/></svg>Today</a>
+    <a href="#plan" data-view="plan"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 6h11M9 12h11M9 18h11"/><path d="m3.5 6 1 1 2-2M3.5 12l1 1 2-2M3.5 18l1 1 2-2"/></svg>Plan</a>
+    <a href="#tutor" data-view="tutor"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 5h14a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1h-8l-5 4v-4H5a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1Z"/></svg>Tutor</a>
+    <a href="#quiz" data-view="quiz"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M9.5 9.5a2.5 2.5 0 1 1 3.5 2.3c-.7.4-1 .9-1 1.7M12 17h.01"/></svg>Quiz</a>
+    <a href="#chat" data-view="chat"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 11a3 3 0 1 0-3-3M3 20v-1a5 5 0 0 1 5-5h2a5 5 0 0 1 5 5v1M8.5 11a3 3 0 1 0 0-6 3 3 0 0 0 0 6ZM17 14.2a4.6 4.6 0 0 1 4 4.5V20"/></svg>Chat<span class="dot" id="chatDot" hidden></span></a>
+    <a href="#progress" data-view="progress"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg>Progress</a>
+  </nav>
+
+  <main class="main" id="main">
+    <div class="page">
+
+      <!-- TODAY -->
+      <section class="view" id="v-today" aria-labelledby="h-today">
+        <header class="view-head">
+          <div><p class="eyebrow" id="dateLine"></p><h1 id="h-today">Today</h1></div>
+        </header>
+        <div class="grid2">
+          <div class="col">
+            <article class="board" aria-labelledby="timerH">
+              <div class="board-top">
+                <h2 id="timerH">Focus session</h2>
+                <div class="chips" id="durChips" role="group" aria-label="Session length in minutes"></div>
+              </div>
+              <div class="ring-wrap">
+                <svg class="ring" viewBox="0 0 200 200" aria-hidden="true"><circle class="track" cx="100" cy="100" r="88"/><circle class="arc" id="ringArc" cx="100" cy="100" r="88" stroke-dasharray="552.92" stroke-dashoffset="0"/></svg>
+                <div class="time"><b id="timeText" role="timer" aria-live="off">25:00</b><span id="timeSub">minutes of focus</span></div>
+              </div>
+              <div>
+                <label class="lbl" for="subjectIn">What are you studying?</label>
+                <input class="in" id="subjectIn" list="subjList" placeholder="Maths, Physics, English…" maxlength="40" autocomplete="off">
+                <datalist id="subjList"></datalist>
+              </div>
+              <div class="actions">
+                <button class="btn hi" id="startBtn" type="button">Start</button>
+                <button class="btn chalk" id="finishBtn" type="button" hidden>Finish early</button>
+                <button class="btn chalk" id="resetBtn" type="button" hidden>Reset</button>
+              </div>
+            </article>
+            <article class="card" aria-labelledby="h-week">
+              <h2 id="h-week">Last 7 days</h2>
+              <div class="plot"><div class="bars" id="bars"></div><div class="goal-line" id="goalLine"><span id="goalLbl"></span></div></div>
+            </article>
+          </div>
+          <div class="col">
+            <article class="card stats" aria-label="Your numbers">
+              <div class="stat">
+                <div class="cap">Today</div>
+                <div class="big"><span id="todayMin">0</span> <small>/ <span id="goalMin">30</span> min</small></div>
+                <div class="meter" role="progressbar" aria-label="Daily goal" aria-valuemin="0" aria-valuemax="100" id="goalMeter"><i id="goalFill"></i></div>
+                <div class="stepper"><button class="btn ghost sm" type="button" id="goalDown" aria-label="Lower daily goal by 5 minutes">−5</button><button class="btn ghost sm" type="button" id="goalUp" aria-label="Raise daily goal by 5 minutes">+5</button></div>
+              </div>
+              <div class="stat">
+                <div class="cap">Streak</div>
+                <div class="big"><span id="streakNum">0</span> <small>days</small></div>
+                <p class="small muted" style="margin-top:8px">A day counts at 10+ minutes.</p>
+              </div>
+              <div class="stat">
+                <div class="cap">Level</div>
+                <div class="big" id="lvlText">Lv 1</div>
+                <div class="meter" role="progressbar" aria-label="XP to next level" aria-valuemin="0" aria-valuemax="100" id="xpMeter"><i id="xpFill"></i></div>
+                <p class="small muted" style="margin-top:6px" id="xpNote"></p>
+              </div>
+            </article>
+            <article class="card" aria-labelledby="h-next">
+              <h2 id="h-next">Up next</h2>
+              <ul class="list" id="nextList"></ul>
+              <p style="margin-top:10px"><a class="linkbtn" href="#plan" style="text-decoration:none">Open full plan</a></p>
+            </article>
+          </div>
+        </div>
+      </section>
+
+      <!-- PLAN -->
+      <section class="view" id="v-plan" aria-labelledby="h-plan" hidden>
+        <header class="view-head"><div><p class="eyebrow">Tasks</p><h1 id="h-plan">Plan</h1></div></header>
+        <div class="grid2 even">
+          <article class="card" aria-labelledby="h-add">
+            <h2 id="h-add">Add a task</h2>
+            <form id="taskForm" class="row" style="align-items:stretch">
+              <input class="in" id="taskIn" placeholder="e.g. Revise Chapter 5, Light" maxlength="140" autocomplete="off" aria-label="Task">
+              <select class="in" id="taskSubj" aria-label="Subject" style="flex:0 1 150px"></select>
+              <button class="btn" type="submit">Add</button>
+            </form>
+            <p class="small muted" style="margin-top:10px" data-ai hidden>Big task? Add it, then use "Split into steps" and the AI will break it into short chunks.</p>
+          </article>
+          <article class="card" aria-labelledby="h-list">
+            <h2 id="h-list">Your tasks</h2>
+            <ul class="list" id="taskList"></ul>
+          </article>
+        </div>
+      </section>
+
+      <!-- TUTOR -->
+      <section class="view" id="v-tutor" aria-labelledby="h-tutor" hidden>
+        <header class="view-head">
+          <div><p class="eyebrow">Ask anything</p><h1 id="h-tutor">Tutor</h1></div>
+          <div class="tutor-status" id="tutorStatusWrap">
+            <span class="tutor-dot local" id="tutorDot" aria-hidden="true"></span>
+            <span id="tutorStatus">Built-in tutor · loading…</span>
+            <span class="tag" id="tutorCount" hidden></span>
+          </div>
+        </header>
+        <article class="card">
+          <div class="chat" id="chat" role="log" aria-live="polite" aria-label="Conversation with your tutor"></div>
+          <div class="composer">
+            <div class="chips" id="starters" aria-label="Example questions">
+              <button class="chip" type="button" data-p="What is photosynthesis?">Science</button>
+              <button class="chip" type="button" data-p="Solve 2x + 5 = 17">Maths</button>
+              <button class="chip" type="button" data-p="What is the capital of Australia?">GK</button>
+              <button class="chip" type="button" data-p="What is a noun?">Grammar</button>
+            </div>
+            <div class="chips related" id="related" hidden aria-label="Related questions"></div>
+            <label class="lbl" for="tutorIn" style="margin:0">Your question</label>
+            <textarea id="tutorIn" maxlength="2000" placeholder="Why does a spoon look bent in a glass of water?"></textarea>
+            <div class="row">
+              <button class="btn" id="askBtn" type="button">Ask</button>
+              <button class="btn ghost" id="stopBtn" type="button" hidden>Stop</button>
+              <button class="btn ghost" id="clearChat" type="button">New chat</button>
+            </div>
+            <p class="small muted" id="tutorNote"></p>
+          </div>
+        </article>
+      </section>
+
+      <!-- QUIZ -->
+      <section class="view" id="v-quiz" aria-labelledby="h-quiz" hidden>
+        <header class="view-head"><div><p class="eyebrow">Practice</p><h1 id="h-quiz">Quiz</h1></div></header>
+        <div class="grid2 even">
+          <article class="card" aria-labelledby="h-qset">
+            <h2 id="h-qset">Start a quiz</h2>
+            <div data-ai hidden>
+              <label class="lbl" for="quizTopic">Topic</label>
+              <input class="in" id="quizTopic" placeholder="e.g. Class 10 Trigonometry, Rajasthan history" maxlength="100" autocomplete="off">
+              <label class="lbl" for="quizDiff" style="margin-top:10px">Difficulty</label>
+              <select class="in" id="quizDiff"><option>Easy</option><option selected>Medium</option><option>Hard</option></select>
+              <div class="row" style="margin-top:12px"><button class="btn" id="makeQuiz" type="button">Make 5 questions with AI</button></div>
+              <p class="small muted" id="quizNote" style="margin-top:8px"></p>
+            </div>
+            <p class="small muted" data-noai hidden>AI quizzes on your own topic are unavailable right now. The practice set below still works.</p>
+            <div style="margin-top:14px">
+              <h3 style="font-size:1rem;margin-bottom:8px">Practice by subject (works offline)</h3>
+              <div class="row">
+                <select class="in" id="practiceSubj" aria-label="Subject" style="flex:1 1 150px"></select>
+                <select class="in" id="practiceN" aria-label="Number of questions" style="flex:0 1 120px"><option value="5">5 questions</option><option value="10" selected>10 questions</option><option value="20">20 questions</option></select>
+                <button class="btn ghost" id="practiceBtn" type="button">Start</button>
+              </div>
+              <p class="small muted" style="margin-top:8px" id="bankNote"></p>
+            </div>
+          </article>
+          <article class="card" aria-live="polite"><div id="quizBox"></div></article>
+        </div>
+      </section>
+
+      <!-- CHAT -->
+      <section class="view" id="v-chat" aria-labelledby="h-chat" hidden>
+        <header class="view-head"><div><p class="eyebrow">Study together</p><h1 id="h-chat">Chat</h1></div></header>
+        <div id="chatRoot" class="card chatcard"></div>
+      </section>
+
+      <!-- PROGRESS -->
+      <section class="view" id="v-progress" aria-labelledby="h-prog" hidden>
+        <header class="view-head"><div><p class="eyebrow">Your record</p><h1 id="h-prog">Progress</h1></div></header>
+        <div class="col">
+          <article class="card stats" id="totals" aria-label="Totals"></article>
+          <div class="grid2 even">
+            <article class="card"><h2>Last five weeks</h2><div class="heat-days" aria-hidden="true" id="heatDays"></div><div class="heat" id="heat" role="img" aria-label="Study minutes per day, last 35 days"></div></article>
+            <article class="card"><h2>Recent sessions</h2><div id="recent"></div></article>
+          </div>
+          <article class="card"><h2>Badges</h2><div class="badges" id="badges"></div></article>
+          <article class="card" aria-labelledby="h-set">
+            <h2 id="h-set">Settings</h2>
+            <div class="row" style="align-items:flex-end">
+              <div style="flex:1 1 220px"><label class="lbl" for="langSel">Tutor and quiz language</label>
+                <select class="in" id="langSel"><option value="English">English</option><option value="Hinglish">Hinglish</option><option value="Hindi">हिन्दी</option></select></div>
+              <button class="btn ghost" id="wipeBtn" type="button">Erase all my data</button>
+            </div>
+            <p class="small muted" style="margin-top:14px" id="storeNote"></p>
+          </article>
+        </div>
+      </section>
+
+    </div>
+  </main>
+</div>
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+<script src="bank.js"></script>
+<script src="facts1.js"></script>
+<script src="facts2.js"></script>
+<script src="facts3.js"></script>
+<script src="tutor-kb.js"></script>
+<script src="tutor-concepts.js"></script>
+<script src="tutor-extra.js"></script>
+<script src="tutor.js"></script>
+<script src="app.js" defer></script>
+<script src="chat.js" defer></script>
+</body>
+</html>

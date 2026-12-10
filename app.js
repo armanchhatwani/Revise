@@ -1,0 +1,519 @@
+
+"use strict";
+/* ---------- helpers ---------- */
+const $ = (s, r = document) => r.querySelector(s);
+const $$ = (s, r = document) => [...r.querySelectorAll(s)];
+function h(tag, props, ...kids) {
+  const e = document.createElement(tag);
+  for (const k in (props || {})) {
+    const v = props[k];
+    if (v == null || v === false) continue;
+    if (k === "class") e.className = v;
+    else if (k === "text") e.textContent = v;
+    else if (k.startsWith("on")) e.addEventListener(k.slice(2), v);
+    else e.setAttribute(k, v === true ? "" : v);
+  }
+  for (const c of kids.flat()) { if (c == null || c === false) continue; e.append(c.nodeType ? c : document.createTextNode(String(c))); }
+  return e;
+}
+let toastTimer;
+function toast(msg) {
+  const t = $("#toast"); t.textContent = msg; t.classList.add("show");
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.remove("show"), 3000);
+}
+const dkey = t => { const d = new Date(t); return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0"); };
+const shuffle = a => { a = a.slice(); for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; };
+
+/* ---------- state ---------- */
+const LS = "padhai-desk-v1";
+const blank = () => ({
+  v: 1, updatedAt: 0, xp: 0, goal: 30, lang: "Hinglish", focusMin: 25, lastSubject: "",
+  subjects: ["Maths", "Science", "English", "Social Science", "Physics", "Chemistry", "Biology", "Coding"],
+  sessions: [], tasks: [], quizzes: [], quizXp: {}, badges: {}, tasksDone: 0, seeded: false
+});
+let S = blank();
+try { const raw = localStorage.getItem(LS); if (raw) S = Object.assign(blank(), JSON.parse(raw)); } catch (e) {}
+if (!S.seeded) {
+  S.seeded = true;
+  S.tasks.push(
+    { id: "ex1", title: "Revise Light: reflection and refraction", subj: "Science", done: false, xpGiven: false, steps: [], example: true },
+    { id: "ex2", title: "Solve 10 quadratic equations", subj: "Maths", done: false, xpGiven: false, steps: [], example: true }
+  );
+}
+
+function save() {
+  S.updatedAt = Date.now();
+  try { localStorage.setItem(LS, JSON.stringify(S)); } catch (e) {}
+}
+
+/* ---------- derived ---------- */
+const LEVELS = ["Fresher", "Learner", "Achiever", "Scholar", "Topper", "Gold Medalist"];
+const level = () => Math.floor(S.xp / 100) + 1;
+function minutesByDay() { const m = {}; for (const s of S.sessions) { const k = dkey(s.t); m[k] = (m[k] || 0) + s.m; } return m; }
+function streak() {
+  const m = minutesByDay(); const d = new Date(); let n = 0;
+  if ((m[dkey(d)] || 0) < 10) d.setDate(d.getDate() - 1);
+  while ((m[dkey(d)] || 0) >= 10) { n++; d.setDate(d.getDate() - 1); }
+  return n;
+}
+function bestStreak() {
+  const m = minutesByDay();
+  const keys = Object.keys(m).filter(k => m[k] >= 10).sort();
+  let best = 0, run = 0, prev = null;
+  for (const k of keys) {
+    const [y, mo, da] = k.split("-").map(Number); const d = new Date(y, mo - 1, da, 12);
+    run = prev && Math.round((d - prev) / 864e5) === 1 ? run + 1 : 1;
+    best = Math.max(best, run); prev = d;
+  }
+  return best;
+}
+const totalMin = () => S.sessions.reduce((a, s) => a + s.m, 0);
+const langName = () => S.lang === "Hindi" ? "Hindi (Devanagari script)" : S.lang === "Hinglish" ? "Hinglish (Hindi written in English letters, mixed with simple English)" : "simple English";
+
+const BADGES = [
+  { id: "first", name: "First focus", desc: "Finish one focus session", test: () => S.sessions.length >= 1 },
+  { id: "s3", name: "Three in a row", desc: "3-day streak", test: () => bestStreak() >= 3 },
+  { id: "s7", name: "Week warrior", desc: "7-day streak", test: () => bestStreak() >= 7 },
+  { id: "h10", name: "Ten hours", desc: "10 hours of focus in total", test: () => totalMin() >= 600 },
+  { id: "ace", name: "Quiz ace", desc: "Full marks on a 5-question quiz", test: () => S.quizzes.some(q => q.total >= 5 && q.score === q.total) },
+  { id: "t10", name: "Task finisher", desc: "Complete 10 tasks", test: () => S.tasksDone >= 10 }
+];
+function checkBadges() {
+  for (const b of BADGES) if (!S.badges[b.id] && b.test()) { S.badges[b.id] = Date.now(); toast("Badge unlocked: " + b.name); }
+}
+function addXp(n) {
+  const before = level(); S.xp += n;
+  if (level() > before) toast("Level up! You are now level " + level() + ", " + LEVELS[Math.min(level() - 1, LEVELS.length - 1)]);
+}
+
+/* ---------- navigation ---------- */
+const VIEWS = ["today", "plan", "tutor", "quiz", "chat", "progress"];
+function route() {
+  const v = VIEWS.includes(location.hash.slice(1)) ? location.hash.slice(1) : "today";
+  VIEWS.forEach(n => { $("#v-" + n).hidden = n !== v; });
+  $$(".tabs a[data-view]").forEach(a => { if (a.dataset.view === v) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current"); });
+  $("#main").scrollTo(0, 0);
+}
+window.addEventListener("hashchange", route);
+
+/* ---------- AI (served by this site's /api/ai function) ---------- */
+const ai = { status: "pending" };
+const API = "/api/ai";
+function aiError(e) {
+  const c = e && e.code;
+  if (c === "rate_limited") return "Too many requests. Wait a minute and try again.";
+  if (c === "not_configured") return "The AI is not set up on this site yet.";
+  if (c === "cancelled") return "";
+  if (c === "invalid_json" || c === "bad_request") return "Could not answer that. Try rewording it.";
+  return "Could not reach the AI. Try again in a moment.";
+}
+async function apiCall(body, signal) {
+  let res;
+  try { res = await fetch(API, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), signal }); }
+  catch (e) { throw { code: e && e.name === "AbortError" ? "cancelled" : "upstream_error" }; }
+  if (!res.ok) {
+    let c = res.status === 429 ? "rate_limited" : "upstream_error";
+    try { const j = await res.json(); if (j && j.error) c = j.error; } catch (e) {}
+    throw { code: c };
+  }
+  return res;
+}
+async function apiJson(body) {
+  const res = await apiCall(body);
+  let j = null; try { j = await res.json(); } catch (e) {}
+  if (!j || j.data == null) throw { code: "invalid_json" };
+  return j.data;
+}
+async function apiTutor(history, signal, onText) {
+  const res = await apiCall({ task: "tutor", lang: S.lang, messages: history }, signal);
+  const rd = res.body.getReader(), dec = new TextDecoder(); let text = "";
+  try {
+    for (;;) { const { done, value } = await rd.read(); if (done) break; const t = dec.decode(value, { stream: true }); if (t) { text += t; onText(text); } }
+  } catch (e) { throw { code: e && e.name === "AbortError" ? "cancelled" : "upstream_error", text }; }
+  if (!text.trim()) throw { code: "upstream_error" };
+  return text;
+}
+async function initAi() {
+  ai.status = "pending"; renderAiState();
+  try {
+    const ctrl = new AbortController(), t = setTimeout(() => ctrl.abort(), 6000);
+    const r = await fetch(API, { signal: ctrl.signal }); clearTimeout(t);
+    const j = r.ok ? await r.json() : null; ai.status = j && j.ok ? "on" : "off";
+  } catch (e) { ai.status = "off"; }
+  renderAiState();
+}
+function renderAiState() {
+  const on = ai.status === "on", off = ai.status === "off";
+  $$("[data-ai]").forEach(e => { e.hidden = !on; });
+  $$("[data-noai]").forEach(e => { e.hidden = !off; });
+  renderTutorStatus();
+  renderTasks();
+}
+
+/* ---------- timer ---------- */
+const C = 2 * Math.PI * 88;
+const T = { running: false, started: false, dur: 25 * 60000, left: 25 * 60000, endAt: 0, iv: null, subject: "" };
+let wake = null;
+function fmt(ms) { const s = Math.max(0, Math.ceil(ms / 1000)); return String(Math.floor(s / 60)).padStart(2, "0") + ":" + String(s % 60).padStart(2, "0"); }
+function renderTimer() {
+  const left = T.running ? T.endAt - Date.now() : T.left;
+  $("#timeText").textContent = fmt(left);
+  $("#ringArc").style.strokeDashoffset = String(C * (1 - (T.dur - left) / T.dur));
+  $("#timeSub").textContent = T.running ? "stay with it" : T.started ? "paused" : "minutes of focus";
+  $("#startBtn").textContent = T.running ? "Pause" : T.started ? "Resume" : "Start";
+  $("#finishBtn").hidden = !T.started; $("#resetBtn").hidden = !T.started;
+  $("#subjectIn").disabled = T.started;
+  $$("#durChips .chip").forEach(b => { b.disabled = T.started; b.setAttribute("aria-pressed", String(Number(b.dataset.m) * 60000 === T.dur)); });
+  document.title = T.running ? fmt(left) + " · Padhai Desk" : "Padhai Desk";
+}
+function tick() { if (T.endAt - Date.now() <= 0) completeSession(); else renderTimer(); }
+function startPause() {
+  if (T.running) {
+    T.left = T.endAt - Date.now(); T.running = false; clearInterval(T.iv);
+    if (wake) { wake.release().catch(() => {}); wake = null; }
+  } else {
+    if (!T.started) { T.started = true; T.subject = $("#subjectIn").value.trim() || "General"; }
+    T.running = true; T.endAt = Date.now() + T.left; T.iv = setInterval(tick, 250);
+    try { if (navigator.wakeLock) navigator.wakeLock.request("screen").then(l => { wake = l; }).catch(() => {}); } catch (e) {}
+  }
+  renderTimer();
+}
+function resetTimer() {
+  clearInterval(T.iv); T.running = false; T.started = false; T.left = T.dur;
+  if (wake) { wake.release().catch(() => {}); wake = null; }
+  renderTimer();
+}
+function recordSession(min) {
+  const subj = T.subject || "General";
+  S.sessions.push({ t: Date.now(), m: min, s: subj });
+  if (S.sessions.length > 400) S.sessions = S.sessions.slice(-400);
+  if (subj !== "General" && !S.subjects.some(x => x.toLowerCase() === subj.toLowerCase())) S.subjects.push(subj);
+  S.lastSubject = subj === "General" ? "" : subj;
+  addXp(min); checkBadges(); save(); renderAll();
+}
+function beep() {
+  try {
+    const Ctx = window.AudioContext || window.webkitAudioContext; if (!Ctx) return;
+    const ctx = new Ctx(), o = ctx.createOscillator(), g = ctx.createGain();
+    o.frequency.value = 660; g.gain.setValueAtTime(0.0001, ctx.currentTime);
+    g.gain.exponentialRampToValueAtTime(0.25, ctx.currentTime + 0.05); g.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + 0.9);
+    o.connect(g); g.connect(ctx.destination); o.start(); o.stop(ctx.currentTime + 1);
+  } catch (e) {}
+}
+function completeSession() {
+  const min = Math.round(T.dur / 60000); beep();
+  recordSession(min); toast("Session done: " + min + " min logged, +" + min + " XP"); resetTimer();
+}
+function finishEarly() {
+  const elapsed = T.dur - (T.running ? T.endAt - Date.now() : T.left);
+  const min = Math.floor(elapsed / 60000);
+  if (min >= 1) { recordSession(min); toast(min + " min logged, +" + min + " XP"); }
+  else toast("Under a minute, so it was not counted.");
+  resetTimer();
+}
+
+/* ---------- render: today ---------- */
+function renderSubjects() {
+  const dl = $("#subjList"); dl.replaceChildren(...S.subjects.map(s => h("option", { value: s })));
+  const sel = $("#taskSubj"); const cur = sel.value;
+  sel.replaceChildren(h("option", { value: "" }, "No subject"), ...S.subjects.map(s => h("option", { value: s }, s)));
+  sel.value = S.subjects.includes(cur) ? cur : "";
+}
+function renderToday() {
+  const now = new Date(), hr = now.getHours();
+  $("#dateLine").textContent = now.toLocaleDateString(undefined, { weekday: "long", day: "numeric", month: "long" });
+  $("#h-today").textContent = hr < 12 ? "Good morning" : hr < 17 ? "Good afternoon" : "Good evening";
+  const m = minutesByDay(), today = m[dkey(now)] || 0;
+  $("#todayMin").textContent = today; $("#goalMin").textContent = S.goal;
+  const gp = Math.min(100, Math.round(today / S.goal * 100));
+  $("#goalFill").style.width = gp + "%"; $("#goalMeter").setAttribute("aria-valuenow", gp);
+  $("#streakNum").textContent = streak();
+  const lv = level(), inLv = S.xp % 100;
+  $("#lvlText").textContent = "Lv " + lv + " " + LEVELS[Math.min(lv - 1, LEVELS.length - 1)];
+  $("#xpFill").style.width = inLv + "%"; $("#xpMeter").setAttribute("aria-valuenow", inLv);
+  $("#xpNote").textContent = (100 - inLv) + " XP to level " + (lv + 1);
+
+  const days = []; for (let i = 6; i >= 0; i--) { const d = new Date(); d.setDate(d.getDate() - i); days.push({ d, min: m[dkey(d)] || 0 }); }
+  const scale = Math.max(S.goal, ...days.map(x => x.min), 10) * 1.1;
+  $("#bars").replaceChildren(...days.map((x, i) => h("div", { class: "bar-col" + (i === 6 ? " today" : "") },
+    h("span", { class: "v" }, x.min ? String(x.min) : ""),
+    h("div", { class: "b", style: "height:" + Math.max(2, Math.round(x.min / scale * 100)) + "px", title: x.min + " min" }),
+    h("span", { class: "d" }, x.d.toLocaleDateString(undefined, { weekday: "short" }).slice(0, 3)))));
+  const gl = $("#goalLine"); gl.style.bottom = (22 + Math.round(S.goal / scale * 100)) + "px"; gl.style.top = "auto";
+  $("#goalLbl").textContent = "goal " + S.goal;
+
+  const next = S.tasks.filter(t => !t.done).slice(0, 4);
+  $("#nextList").replaceChildren(...(next.length ? next.map(t => taskCard(t, true)) :
+    [h("li", { class: "empty" }, h("b", {}, "Nothing pending"), "Add a task in Plan and it shows up here.")]));
+}
+
+/* ---------- render: tasks ---------- */
+function toggleTask(t, on) {
+  t.done = on;
+  if (on && !t.xpGiven) { t.xpGiven = true; S.tasksDone++; addXp(5); toast("Task done, +5 XP"); checkBadges(); }
+  save(); renderAll();
+}
+function taskCard(t, compact) {
+  const li = h("li", { class: "task" + (t.done ? " done" : "") });
+  const cb = h("input", { type: "checkbox", "aria-label": "Mark done: " + t.title, onchange: e => toggleTask(t, e.target.checked) });
+  cb.checked = t.done;
+  const main = h("div", { class: "t-main" }, h("div", { class: "t-title" }, t.title),
+    h("div", { class: "tags" }, t.subj ? h("span", { class: "tag" }, t.subj) : null, t.example ? h("span", { class: "tag ex" }, "Example") : null));
+  li.append(h("div", { class: "task-head" }, cb, main));
+  if (compact) return li;
+  const acts = h("div", { class: "task-actions" });
+  if (ai.status === "on" && !t.steps.length && !t.done) {
+    const b = h("button", { class: "linkbtn", type: "button" }, "Split into steps");
+    b.addEventListener("click", () => splitTask(t, b)); acts.append(b);
+  }
+  acts.append(h("button", { class: "linkbtn danger", type: "button", onclick: () => { S.tasks = S.tasks.filter(x => x !== t); save(); renderAll(); } }, "Delete"));
+  main.append(acts);
+  if (t.steps.length) {
+    li.append(h("ul", { class: "steps" }, t.steps.map(s => {
+      const c = h("input", { type: "checkbox", onchange: e => {
+        s.d = e.target.checked;
+        if (t.steps.every(x => x.d) && !t.done) toggleTask(t, true); else { save(); renderAll(); }
+      } });
+      c.checked = s.d;
+      return h("li", {}, h("label", {}, c, h("span", { class: s.d ? "sdone" : "" }, s.t)));
+    })));
+  }
+  return li;
+}
+function renderTasks() {
+  const list = $("#taskList");
+  const sorted = [...S.tasks.filter(t => !t.done), ...S.tasks.filter(t => t.done)];
+  list.replaceChildren(...(sorted.length ? sorted.map(t => taskCard(t, false)) :
+    [h("li", { class: "empty" }, h("b", {}, "No tasks yet"), "Write what you need to finish today. Small and specific works best.")]));
+}
+async function splitTask(t, btn) {
+  btn.disabled = true; btn.textContent = "Splitting…";
+  try {
+    const steps = await apiJson({ task: "split", lang: S.lang, title: t.title, subject: t.subj || "" });
+    const clean = (Array.isArray(steps) ? steps : []).filter(x => typeof x === "string" && x.trim()).slice(0, 8);
+    if (!clean.length) throw { code: "invalid_json" };
+    t.steps = clean.map(x => ({ t: x.trim().slice(0, 160), d: false })); save(); renderAll();
+  } catch (e) { const m = aiError(e); if (m) toast(m); btn.disabled = false; btn.textContent = "Split into steps"; }
+}
+
+/* ---------- tutor ---------- */
+const turns = []; let ctl = null, tutorBusy = false;
+function renderChat() {
+  const box = $("#chat");
+  if (!turns.length) {
+    box.replaceChildren(
+      h("div", { class: "bubble bot" }, "Hi! I am Padhai, your study tutor. Ask me any school question, or type a maths problem and I will solve it step by step."),
+      h("div", { class: "bubble bot" }, "Try:\n• What is photosynthesis?\n• Solve 2x + 5 = 17\n• What is the capital of Australia?")
+    );
+    return;
+  }
+  box.replaceChildren(...turns.map(t => h("div", { class: "bubble " + (t.role === "user" ? "me" : "bot") }, t.content)));
+  box.scrollTop = box.scrollHeight;
+}
+function renderRelated(qs) {
+  const box = $("#related"); if (!box) return;
+  if (!qs || !qs.length) { box.hidden = true; box.replaceChildren(); return; }
+  box.hidden = false;
+  box.replaceChildren(...qs.map(q => h("button", { class: "chip", type: "button", onclick: () => { const i = $("#tutorIn"); i.value = q; i.focus(); } }, q)));
+}
+function renderTutorStatus() {
+  const n = window.TUTOR ? window.TUTOR.count() : 0;
+  const on = ai.status === "on";
+  const dot = $("#tutorDot"), status = $("#tutorStatus"), count = $("#tutorCount"), note = $("#tutorNote");
+  if (dot) dot.className = "tutor-dot " + (on ? "ai" : "local");
+  if (status) status.textContent = on ? "AI tutor · Gemini" : ai.status === "pending" ? "Built-in tutor · ready" : "Built-in tutor · works offline";
+  if (count) { count.hidden = !n; count.textContent = n ? n.toLocaleString("en-IN") + " answers" : ""; }
+  if (note) note.textContent = on
+    ? "AI answers in " + (S.lang === "Hindi" ? "Hindi" : S.lang === "Hinglish" ? "Hinglish" : "simple English") + ". If the AI cannot be reached, the built-in tutor answers instead."
+    : "Works without an API key, even offline. Ask about a topic, type maths, or use a starter above. The AI tutor can be switched on later for longer answers.";
+}
+function localAnswer(q) {
+  try {
+    if (!window.TUTOR) throw new Error("missing");
+    const r = window.TUTOR.answer(q);
+    return { text: (r && r.text) || "I could not answer that yet. Try rephrasing it.", related: (r && r.related) || [] };
+  } catch (e) {
+    return { text: "Something went wrong while answering. Reload the page and try again.", related: [] };
+  }
+}
+async function ask() {
+  const inp = $("#tutorIn"), q = inp.value.trim();
+  if (!q || tutorBusy) return;
+  tutorBusy = true; $("#askBtn").disabled = true; renderRelated([]);
+  turns.push({ role: "user", content: q }); inp.value = "";
+  const bot = { role: "assistant", content: "Thinking…" }; turns.push(bot); renderChat();
+  const botEl = $("#chat").lastElementChild;
+  const history = turns.slice(0, -1).slice(-12).map(t => ({ role: t.role, content: t.content }));
+  try {
+    if (ai.status === "on") {
+      ctl = new AbortController(); $("#stopBtn").hidden = false;
+      try {
+        const text = await apiTutor(history, ctl.signal, tx => { bot.content = tx; botEl.textContent = tx; $("#chat").scrollTop = $("#chat").scrollHeight; });
+        bot.content = text; botEl.textContent = text;
+      } catch (e) {
+        if (e && e.code === "cancelled") { turns.pop(); return; }
+        const res = localAnswer(q);
+        bot.content = res.text; botEl.textContent = res.text;
+        renderRelated(res.related);
+        const m = aiError(e);
+        toast(m ? m + " Answered from the built-in tutor." : "AI unavailable. Answered from the built-in tutor.");
+      }
+    } else {
+      await new Promise(r => setTimeout(r, 180));
+      const res = localAnswer(q);
+      bot.content = res.text; botEl.textContent = res.text;
+      renderRelated(res.related);
+    }
+  } finally {
+    ctl = null; tutorBusy = false; $("#askBtn").disabled = false; $("#stopBtn").hidden = true;
+    renderChat();
+  }
+}
+
+/* ---------- quiz ---------- */
+const BANK = [
+  { q: "Ana Sagar Lake is in which city of Rajasthan?", o: ["Ajmer", "Udaipur", "Jaisalmer", "Bikaner"], a: 0, why: "Ana Sagar is an artificial lake in Ajmer." },
+  { q: "Which gas do plants take in for photosynthesis?", o: ["Oxygen", "Carbon dioxide", "Nitrogen", "Hydrogen"], a: 1, why: "Plants absorb carbon dioxide and release oxygen." },
+  { q: "What is 15% of 200?", o: ["25", "30", "35", "40"], a: 1, why: "15/100 × 200 = 30." },
+  { q: "What does HTML stand for?", o: ["HyperText Markup Language", "High Transfer Machine Language", "Hyperlink Tool Logic", "Home Text Layer"], a: 0, why: "HTML gives a web page its structure." },
+  { q: "What is the SI unit of force?", o: ["Joule", "Pascal", "Newton", "Watt"], a: 2, why: "Force is measured in newtons (kg·m/s²)." },
+  { q: "What is the chemical symbol of sodium?", o: ["So", "Sd", "Na", "S"], a: 2, why: "Na comes from the Latin name natrium." },
+  { q: "Kota stands on the bank of which river?", o: ["Banas", "Chambal", "Luni", "Mahi"], a: 1, why: "Kota is on the Chambal river." },
+  { q: "What are the roots of x² − 5x + 6 = 0?", o: ["1 and 6", "2 and 3", "−2 and −3", "5 and 1"], a: 1, why: "It factors as (x − 2)(x − 3) = 0." },
+  { q: "Which part of the cell is called its powerhouse?", o: ["Nucleus", "Ribosome", "Mitochondria", "Golgi body"], a: 2, why: "Mitochondria release energy from food as ATP." },
+  { q: "Who wrote the Indian national anthem, Jana Gana Mana?", o: ["Bankim Chandra Chatterjee", "Rabindranath Tagore", "Sarojini Naidu", "Subramania Bharati"], a: 1, why: "Rabindranath Tagore wrote it in 1911." }
+];
+const Q = { items: [], i: 0, score: 0, picked: null, topic: "", source: "" };
+function startQuiz(items, topic, source) { Q.items = items; Q.i = 0; Q.score = 0; Q.picked = null; Q.topic = topic; Q.source = source; renderQuiz(); }
+function practice() {
+  const subj = $("#practiceSubj").value || "Mixed", n = Number($("#practiceN").value) || 10;
+  const items = window.QBANK ? window.QBANK.make(subj, n) : [];
+  if (!items.length) { toast("No questions found for that subject."); return; }
+  startQuiz(items, subj + " practice", "bank");
+}
+function initBank() {
+  if (!window.QBANK) return;
+  $("#practiceSubj").replaceChildren(...window.QBANK.names().map(n => h("option", { value: n }, n === "Maths" ? "Maths (endless new problems)" : n)));
+  $("#bankNote").textContent = "Maths makes fresh numbers every time, so it never runs out. Other subjects hold " + window.QBANK.count() + " written questions and are shuffled each round. Correct answers earn 10 XP each, up to 100 XP a day.";
+}
+async function makeQuiz() {
+  const topic = $("#quizTopic").value.trim();
+  if (!topic) { $("#quizNote").textContent = "Type a topic first."; $("#quizTopic").focus(); return; }
+  const btn = $("#makeQuiz"); btn.disabled = true; btn.textContent = "Writing questions…"; $("#quizNote").textContent = "";
+  try {
+    const raw = await apiJson({ task: "quiz", lang: S.lang, topic, difficulty: $("#quizDiff").value });
+    const ok = (Array.isArray(raw) ? raw : []).filter(x => x && typeof x.q === "string" && Array.isArray(x.o) && x.o.length === 4 && x.o.every(o => typeof o === "string") && Number.isInteger(x.a) && x.a >= 0 && x.a < 4)
+      .slice(0, 5).map(x => { const idx = shuffle([0, 1, 2, 3]); return { q: x.q, o: idx.map(i => x.o[i]), a: idx.indexOf(x.a), why: typeof x.why === "string" ? x.why : "" }; });
+    if (ok.length < 3) throw { code: "invalid_json" };
+    startQuiz(ok, topic, "ai");
+  } catch (e) { const m = aiError(e); if (m) $("#quizNote").textContent = m; }
+  finally { btn.disabled = false; btn.textContent = "Make 5 questions with AI"; }
+}
+function renderQuiz() {
+  const box = $("#quizBox");
+  if (!Q.items.length) { box.replaceChildren(h("div", { class: "empty" }, h("b", {}, "No quiz running"), "Start one on the left. Questions appear here.")); return; }
+  if (Q.i >= Q.items.length) {
+    const total = Q.items.length, day = dkey(Date.now()), used = S.quizXp[day] || 0;
+    const gain = Math.max(0, Math.min(Q.score * 10, 100 - used));
+    box.replaceChildren(
+      h("p", { class: "eyebrow" }, "Result · " + Q.topic),
+      h("div", { class: "score num" }, Q.score + " / " + total),
+      h("p", { class: "muted", style: "margin:8px 0 14px" }, gain > 0 ? "+" + gain + " XP earned." : "No XP this time (daily quiz limit of 100 XP reached, or no correct answers)."),
+      h("div", { class: "row" },
+        h("button", { class: "btn", type: "button", onclick: () => (Q.source === "ai" && ai.status === "on") ? ($("#quizTopic").value = Q.topic, makeQuiz()) : practice() }, "Another round"),
+        h("button", { class: "btn ghost", type: "button", onclick: () => { Q.items = []; renderQuiz(); } }, "Done")));
+    return;
+  }
+  const it = Q.items[Q.i];
+  const opts = it.o.map((o, i) => {
+    const cls = "opt" + (Q.picked != null ? (i === it.a ? " right" : i === Q.picked ? " wrong" : "") : "");
+    return h("button", { class: cls, type: "button", disabled: Q.picked != null, onclick: () => pick(i) }, o);
+  });
+  box.replaceChildren(...[
+    h("div", { class: "qhead" }, h("span", {}, Q.topic), h("span", { class: "num" }, "Question " + (Q.i + 1) + " of " + Q.items.length)),
+    h("p", { class: "qtext" }, it.q), ...opts,
+    Q.picked != null ? h("div", {}, h("div", { class: "why" }, (Q.picked === it.a ? "Correct. " : "Not quite. ") + (it.why || "Check the correct option.")),
+      h("div", { class: "row", style: "margin-top:12px" }, h("button", { class: "btn", type: "button", onclick: next }, Q.i + 1 >= Q.items.length ? "See result" : "Next question"))) : null
+  ].filter(Boolean));
+}
+function pick(i) { if (Q.picked != null) return; Q.picked = i; if (i === Q.items[Q.i].a) Q.score++; renderQuiz(); }
+function next() {
+  Q.i++; Q.picked = null;
+  if (Q.i >= Q.items.length) {
+    const day = dkey(Date.now()), used = S.quizXp[day] || 0, gain = Math.max(0, Math.min(Q.score * 10, 100 - used));
+    S.quizXp[day] = used + gain; addXp(gain);
+    S.quizzes.push({ t: Date.now(), topic: Q.topic, score: Q.score, total: Q.items.length }); S.quizzes = S.quizzes.slice(-40);
+    checkBadges(); save(); renderToday(); renderProgress();
+  }
+  renderQuiz();
+}
+
+/* ---------- progress ---------- */
+function renderProgress() {
+  const mins = totalMin();
+  const stat = (cap, big, small) => h("div", { class: "stat" }, h("div", { class: "cap" }, cap), h("div", { class: "big" }, big, small ? h("small", {}, " " + small) : null));
+  $("#totals").replaceChildren(stat("Focus time", (mins / 60).toFixed(1), "hours"), stat("Sessions", String(S.sessions.length)), stat("Best streak", String(bestStreak()), "days"), stat("Total XP", String(S.xp)));
+  const m = minutesByDay(), cells = [], first = new Date(); first.setDate(first.getDate() - 34);
+  const wd = []; for (let i = 0; i < 7; i++) { const d = new Date(first); d.setDate(first.getDate() + i); wd.push(d.toLocaleDateString(undefined, { weekday: "short" }).slice(0, 1)); }
+  $("#heatDays").replaceChildren(...wd.map(x => h("span", {}, x)));
+  for (let i = 0; i < 35; i++) {
+    const d = new Date(first); d.setDate(first.getDate() + i); const v = m[dkey(d)] || 0;
+    cells.push(h("i", { class: v >= 60 ? "l4" : v >= 30 ? "l3" : v >= 15 ? "l2" : v > 0 ? "l1" : "", title: d.toLocaleDateString() + ": " + v + " min" }));
+  }
+  $("#heat").replaceChildren(...cells);
+  const rec = S.sessions.slice(-6).reverse();
+  $("#recent").replaceChildren(...(rec.length ? rec.map(s => h("div", { class: "sess" }, h("span", {}, s.s), h("span", { class: "muted num" }, s.m + " min · " + new Date(s.t).toLocaleDateString(undefined, { day: "numeric", month: "short" })))) :
+    [h("div", { class: "empty" }, h("b", {}, "No sessions yet"), "Finish a focus session and it is listed here.")]));
+  $("#badges").replaceChildren(...BADGES.map(b => h("div", { class: "badge " + (S.badges[b.id] ? "on" : "off") }, h("b", {}, b.name), h("span", { class: "small muted" }, b.desc + (S.badges[b.id] ? " · earned" : "")))));
+  $("#langSel").value = S.lang;
+}
+
+function renderAll() { renderSubjects(); renderToday(); renderTasks(); renderProgress(); renderChat(); renderQuiz(); renderTimer(); }
+
+/* ---------- events ---------- */
+function init() {
+  $("#durChips").replaceChildren(...[15, 25, 45, 60].map(m => h("button", { class: "chip", type: "button", "data-m": m, onclick: () => { if (T.started) return; T.dur = T.left = m * 60000; S.focusMin = m; save(); renderTimer(); } }, m + " min")));
+  T.dur = T.left = (S.focusMin || 25) * 60000;
+  $("#subjectIn").value = S.lastSubject || "";
+  $("#startBtn").addEventListener("click", startPause);
+  $("#finishBtn").addEventListener("click", finishEarly);
+  $("#resetBtn").addEventListener("click", resetTimer);
+  $("#goalUp").addEventListener("click", () => { S.goal = Math.min(480, S.goal + 5); save(); renderToday(); });
+  $("#goalDown").addEventListener("click", () => { S.goal = Math.max(10, S.goal - 5); save(); renderToday(); });
+  $("#taskForm").addEventListener("submit", e => {
+    e.preventDefault(); const inp = $("#taskIn"), title = inp.value.trim(); if (!title) { inp.focus(); return; }
+    S.tasks.unshift({ id: "t" + Date.now(), title: title.slice(0, 140), subj: $("#taskSubj").value, done: false, xpGiven: false, steps: [] });
+    inp.value = ""; save(); renderAll(); inp.focus();
+  });
+  $("#askBtn").addEventListener("click", ask);
+  $("#stopBtn").addEventListener("click", () => { if (ctl) ctl.abort(); });
+  $("#clearChat").addEventListener("click", () => { if (ctl) ctl.abort(); turns.length = 0; renderRelated([]); renderChat(); $("#tutorIn").focus(); });
+  $("#tutorIn").addEventListener("keydown", e => {
+    if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); ask(); }
+  });
+  $$("#starters .chip").forEach(b => b.addEventListener("click", () => { const i = $("#tutorIn"); i.value = b.dataset.p; i.focus(); }));
+  $("#makeQuiz").addEventListener("click", makeQuiz);
+  $("#quizTopic").addEventListener("keydown", e => { if (e.key === "Enter") makeQuiz(); });
+  $("#practiceBtn").addEventListener("click", practice);
+  $("#langSel").addEventListener("change", e => { S.lang = e.target.value; save(); });
+  let armed = false, armT;
+  $("#wipeBtn").addEventListener("click", () => {
+    const b = $("#wipeBtn");
+    if (!armed) { armed = true; b.textContent = "Tap again to erase everything"; armT = setTimeout(() => { armed = false; b.textContent = "Erase all my data"; }, 4000); return; }
+    clearTimeout(armT); armed = false; b.textContent = "Erase all my data";
+    resetTimer(); S = blank(); S.seeded = true; turns.length = 0; Q.items = []; save(); renderAll(); toast("All data erased.");
+  });
+  document.addEventListener("visibilitychange", () => { if (!document.hidden && T.running) tick(); });
+  initBank();
+  route(); renderAll(); renderAiState();
+  $("#storeNote").textContent = "Your progress is saved in this browser, on this device.";
+  initAi();
+}
+init();
+
+if ("serviceWorker" in navigator && (location.protocol === "https:" || ["localhost", "127.0.0.1", "[::1]", "::1"].includes(location.hostname))) {
+  window.addEventListener("load", () => {
+    navigator.serviceWorker.register("sw.js", { updateViaCache: "none" })
+      .then(reg => reg.update()).catch(() => {});
+  });
+}

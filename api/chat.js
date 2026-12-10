@@ -1,0 +1,189 @@
+"use strict";
+/* Padhai Desk chat: direct messages and group chats.
+   Storage is Upstash Redis over its REST API (free tier, one click in the Vercel Marketplace).
+   Environment variables:
+     UPSTASH_REDIS_REST_URL + UPSTASH_REDIS_REST_TOKEN   (or KV_REST_API_URL + KV_REST_API_TOKEN)
+     CHAT_SECRET   a long random string, used to sign login tokens
+   The browser polls this function every few seconds; no websocket server is needed. */
+const crypto = require("crypto");
+const { promisify } = require("util");
+const scrypt = promisify(crypto.scrypt);
+
+const base = () => (process.env.UPSTASH_REDIS_REST_URL || process.env.KV_REST_API_URL || "").replace(/\/$/, "");
+const rtok = () => process.env.UPSTASH_REDIS_REST_TOKEN || process.env.KV_REST_API_TOKEN || "";
+const secret = () => process.env.CHAT_SECRET || "";
+const configured = () => !!(base() && rtok() && secret().length >= 16);
+
+async function rx(cmds) {
+  const r = await fetch(base() + "/pipeline", { method: "POST", headers: { Authorization: "Bearer " + rtok(), "Content-Type": "application/json" }, body: JSON.stringify(cmds) });
+  if (!r.ok) throw new Error("redis " + r.status);
+  return (await r.json()).map(x => { if (x.error) throw new Error(x.error); return x.result; });
+}
+const r1 = async (...c) => (await rx([c]))[0];
+
+/* ---------- tokens and passwords ---------- */
+const hmac = p => crypto.createHmac("sha256", secret()).update(p).digest();
+function sign(name) {
+  const p = Buffer.from(JSON.stringify({ n: name, e: Date.now() + 30 * 864e5 })).toString("base64url");
+  return p + "." + hmac(p).toString("base64url");
+}
+function verify(t) {
+  if (typeof t !== "string") return null;
+  const [p, s] = t.split(".");
+  if (!p || !s) return null;
+  const want = hmac(p), got = Buffer.from(s, "base64url");
+  if (got.length !== want.length || !crypto.timingSafeEqual(got, want)) return null;
+  try { const o = JSON.parse(Buffer.from(p, "base64url").toString()); return o.e > Date.now() ? o.n : null; } catch (e) { return null; }
+}
+async function hashPw(pw, salt) { return (await scrypt(pw, salt, 32)).toString("hex"); }
+async function limit(key, max, secs) {
+  const n = await r1("INCR", key);
+  if (n === 1) await r1("EXPIRE", key, secs);
+  return n > max;
+}
+
+/* ---------- helpers ---------- */
+const NAME = /^[a-z0-9_]{3,20}$/;
+const clip = (s, n) => String(s == null ? "" : s).replace(/\s+/g, " ").trim().slice(0, n);
+const fail = (res, code, error) => res.status(code).json({ error });
+const rid = () => crypto.randomBytes(5).toString("hex");
+const CODE_CHARS = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
+const code6 = () => Array.from(crypto.randomBytes(6), b => CODE_CHARS[b % CODE_CHARS.length]).join("");
+const dmId = (a, b) => "d_" + [a, b].sort().join("~");
+const otherOf = (id, me) => id.slice(2).split("~").find(x => x !== me) || me;
+const parse = s => { try { return JSON.parse(s); } catch (e) { return null; } };
+const MAX_ROOMS = 60, MAX_MEMBERS = 50, KEEP = 300;
+
+async function isMember(room, me) {
+  if (typeof room !== "string" || !/^[dg]_[a-z0-9_~]{3,60}$/.test(room)) return false;
+  return (await r1("SISMEMBER", "room:" + room + ":members", me)) === 1;
+}
+
+/* ---------- actions ---------- */
+const A = {};
+
+A.register = async (b, me, res, ip) => {
+  const name = clip(b.name, 20).toLowerCase(), pw = String(b.password || "");
+  if (!NAME.test(name)) return fail(res, 400, "bad_name");
+  if (pw.length < 6 || pw.length > 100) return fail(res, 400, "bad_password");
+  if (await limit("rl:reg:" + ip, 10, 3600)) return fail(res, 429, "rate_limited");
+  const salt = crypto.randomBytes(16).toString("hex");
+  const rec = JSON.stringify({ name, salt, hash: await hashPw(pw, salt), ts: Date.now() });
+  if ((await r1("SET", "user:" + name, rec, "NX")) !== "OK") return fail(res, 409, "name_taken");
+  return res.status(200).json({ token: sign(name), name });
+};
+
+A.login = async (b, me, res, ip) => {
+  const name = clip(b.name, 20).toLowerCase(), pw = String(b.password || "");
+  if (!NAME.test(name) || !pw) return fail(res, 400, "bad_login");
+  if (await limit("rl:login:" + name, 10, 600) || await limit("rl:loginip:" + ip, 40, 600)) return fail(res, 429, "rate_limited");
+  const u = parse(await r1("GET", "user:" + name));
+  if (!u) return fail(res, 401, "bad_login");
+  const a = Buffer.from(await hashPw(pw, u.salt)), c = Buffer.from(u.hash);
+  if (a.length !== c.length || !crypto.timingSafeEqual(a, c)) return fail(res, 401, "bad_login");
+  return res.status(200).json({ token: sign(name), name });
+};
+
+A.rooms = async (b, me, res) => {
+  const ids = (await r1("SMEMBERS", "user:" + me + ":rooms")) || [];
+  if (!ids.length) return res.status(200).json({ rooms: [] });
+  const cmds = [];
+  for (const id of ids) cmds.push(["GET", "room:" + id + ":meta"], ["GET", "room:" + id + ":seq"], ["LRANGE", "room:" + id + ":msgs", -1, -1], ["SCARD", "room:" + id + ":members"]);
+  const out = await rx(cmds), rooms = [];
+  ids.forEach((id, i) => {
+    const meta = parse(out[i * 4]) || {}, last = parse((out[i * 4 + 2] || [])[0]);
+    rooms.push({
+      id, type: id[0] === "d" ? "dm" : "group", name: id[0] === "d" ? otherOf(id, me) : (meta.name || "Group"),
+      code: id[0] === "g" && meta.owner === me ? meta.code : undefined, owner: meta.owner,
+      seq: Number(out[i * 4 + 1]) || 0, members: Number(out[i * 4 + 3]) || 0,
+      last: last ? { u: last.u, t: last.t.slice(0, 80), ts: last.ts } : null
+    });
+  });
+  rooms.sort((x, y) => ((y.last && y.last.ts) || 0) - ((x.last && x.last.ts) || 0));
+  return res.status(200).json({ rooms });
+};
+
+A.startDm = async (b, me, res) => {
+  const to = clip(b.to, 20).toLowerCase();
+  if (!NAME.test(to) || to === me) return fail(res, 400, "bad_name");
+  if (!(await r1("EXISTS", "user:" + to))) return fail(res, 404, "no_user");
+  const id = dmId(me, to);
+  if ((await r1("SCARD", "user:" + me + ":rooms")) >= MAX_ROOMS && !(await r1("SISMEMBER", "user:" + me + ":rooms", id))) return fail(res, 400, "too_many_rooms");
+  await rx([["SET", "room:" + id + ":meta", JSON.stringify({ id, type: "dm" }), "NX"], ["SADD", "room:" + id + ":members", me, to], ["SADD", "user:" + me + ":rooms", id], ["SADD", "user:" + to + ":rooms", id]]);
+  return res.status(200).json({ id });
+};
+
+A.createGroup = async (b, me, res) => {
+  const name = clip(b.name, 40);
+  if (name.length < 2) return fail(res, 400, "bad_group_name");
+  if ((await r1("SCARD", "user:" + me + ":rooms")) >= MAX_ROOMS) return fail(res, 400, "too_many_rooms");
+  const id = "g_" + rid();
+  let code = null;
+  for (let i = 0; i < 6 && !code; i++) { const c = code6(); if ((await r1("SET", "code:" + c, id, "NX")) === "OK") code = c; }
+  if (!code) return fail(res, 500, "try_again");
+  await rx([["SET", "room:" + id + ":meta", JSON.stringify({ id, type: "group", name, owner: me, code, ts: Date.now() })], ["SADD", "room:" + id + ":members", me], ["SADD", "user:" + me + ":rooms", id]]);
+  return res.status(200).json({ id, code });
+};
+
+A.joinGroup = async (b, me, res) => {
+  const code = clip(b.code, 12).toUpperCase().replace(/[^A-Z0-9]/g, "");
+  if (code.length !== 6) return fail(res, 400, "bad_code");
+  if (await limit("rl:join:" + me, 15, 600)) return fail(res, 429, "rate_limited");
+  const id = await r1("GET", "code:" + code);
+  if (!id) return fail(res, 404, "bad_code");
+  if (await r1("SISMEMBER", "room:" + id + ":members", me)) return res.status(200).json({ id });
+  if ((await r1("SCARD", "room:" + id + ":members")) >= MAX_MEMBERS) return fail(res, 400, "group_full");
+  if ((await r1("SCARD", "user:" + me + ":rooms")) >= MAX_ROOMS) return fail(res, 400, "too_many_rooms");
+  await rx([["SADD", "room:" + id + ":members", me], ["SADD", "user:" + me + ":rooms", id]]);
+  return res.status(200).json({ id });
+};
+
+A.leave = async (b, me, res) => {
+  if (!(await isMember(b.room, me))) return fail(res, 403, "not_member");
+  await rx([["SREM", "room:" + b.room + ":members", me], ["SREM", "user:" + me + ":rooms", b.room]]);
+  return res.status(200).json({ ok: true });
+};
+
+A.members = async (b, me, res) => {
+  if (!(await isMember(b.room, me))) return fail(res, 403, "not_member");
+  return res.status(200).json({ members: ((await r1("SMEMBERS", "room:" + b.room + ":members")) || []).sort() });
+};
+
+A.send = async (b, me, res) => {
+  if (!(await isMember(b.room, me))) return fail(res, 403, "not_member");
+  const t = String(b.text == null ? "" : b.text).replace(/\r/g, "").replace(/\n{3,}/g, "\n\n").trim().slice(0, 1000);
+  if (!t) return fail(res, 400, "empty");
+  if (await limit("rl:msg:" + me, 30, 60)) return fail(res, 429, "rate_limited");
+  const s = await r1("INCR", "room:" + b.room + ":seq");
+  const msg = { s, u: me, t, ts: Date.now() };
+  await rx([["RPUSH", "room:" + b.room + ":msgs", JSON.stringify(msg)], ["LTRIM", "room:" + b.room + ":msgs", -KEEP, -1]]);
+  return res.status(200).json({ msg });
+};
+
+A.poll = async (b, me, res) => {
+  if (!(await isMember(b.room, me))) return fail(res, 403, "not_member");
+  const since = Math.max(0, Number(b.since) || 0);
+  const raw = (await r1("LRANGE", "room:" + b.room + ":msgs", -80, -1)) || [];
+  const msgs = raw.map(parse).filter(m => m && m.s > since - 5);
+  return res.status(200).json({ msgs });
+};
+
+/* ---------- entry ---------- */
+module.exports = async function handler(req, res) {
+  res.setHeader("Cache-Control", "no-store");
+  if (req.method === "GET") return res.status(configured() ? 200 : 503).json({ ok: configured() });
+  if (req.method !== "POST") { res.setHeader("Allow", "GET, POST"); return fail(res, 405, "bad_request"); }
+  if (!configured()) return fail(res, 503, "not_configured");
+  let b = req.body;
+  if (typeof b === "string") b = parse(b);
+  if (!b || typeof b !== "object" || !A[b.action] || b.action === "constructor") return fail(res, 400, "bad_request");
+  const ip = String(req.headers["x-forwarded-for"] || "").split(",")[0].trim() || "unknown";
+  let me = null;
+  if (b.action !== "register" && b.action !== "login") {
+    const h = String(req.headers.authorization || "");
+    me = verify(h.startsWith("Bearer ") ? h.slice(7) : "");
+    if (!me) return fail(res, 401, "signed_out");
+  }
+  try { return await A[b.action](b, me, res, ip); }
+  catch (e) { return fail(res, 502, "upstream_error"); }
+};

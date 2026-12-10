@@ -1,0 +1,26 @@
+# Render Blueprint for Padhai Desk.
+# Deploy: push this folder to GitHub, then in Render choose New > Blueprint
+# and pick the repository. Set the secret values in the Render dashboard when asked.
+services:
+  - type: web
+    name: padhai-desk
+    runtime: node
+    plan: free
+    buildCommand: npm install
+    startCommand: npm start
+    healthCheckPath: /
+    envVars:
+      - key: NODE_VERSION
+        value: "22"
+      # Optional: longer AI answers. Leave blank to use the built-in tutor only.
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: GEMINI_MODEL
+        value: gemini-2.5-flash
+      # Optional: chat. Needs a free Upstash Redis database.
+      - key: UPSTASH_REDIS_REST_URL
+        sync: false
+      - key: UPSTASH_REDIS_REST_TOKEN
+        sync: false
+      - key: CHAT_SECRET
+        sync: false

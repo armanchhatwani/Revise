@@ -1,0 +1,125 @@
+# Padhai Desk
+
+A study desk for students: focus timer, task planner, **built-in tutor**, quizzes, streaks, XP and optional chat.
+
+The Tutor tab works the moment the page opens. It answers from a built-in bank of **12,000+ school questions** and solves maths step by step — no API key, no database and no setup. Gemini AI is an optional upgrade for longer, open-ended answers.
+
+## Quick start
+
+**Just the app (no Node needed):**
+
+```
+python3 -m http.server 8080
+```
+
+Open http://localhost:8080. The tutor, timer, planner, practice quiz and progress all work. AI and chat need the server below.
+
+**Full app with the optional APIs (Node 18+):**
+
+```
+cp .env.example .env     # optional: add a Gemini key and chat settings
+npm start
+```
+
+Open http://localhost:3000. There are no npm dependencies to install. The server reads `.env` automatically; on Render or Vercel, set the same values in the dashboard instead.
+
+## Deploy
+
+### Render — recommended for the full app
+
+1. Put this folder in a GitHub repository.
+2. In Render choose **New → Blueprint**, pick the repository and apply `render.yaml`.  
+   Or choose **New → Web Service** with build command `npm install` and start command `npm start`.
+3. Optional: add `GEMINI_API_KEY` in the dashboard for AI answers, and the chat variables listed below.
+4. Open the site. The built-in tutor works immediately; the AI switches on only when a key is set.
+
+The free Render plan sleeps after inactivity, so the first visit after a break can take a few seconds.
+
+### Vercel
+
+1. Get a free Gemini key at https://aistudio.google.com/apikey (optional).
+2. Push this folder to GitHub, or run `npx vercel` inside it.
+3. On https://vercel.com choose **Add New → Project** and import the repository.
+4. Optional: add `GEMINI_API_KEY` under **Settings → Environment Variables**.
+5. Deploy. Without a key the built-in tutor still answers everything it knows.
+
+### GitHub Pages — static only
+
+The built-in tutor works on GitHub Pages because it is plain HTML, CSS and JavaScript. Gemini AI and chat do not work there, because GitHub Pages cannot run the Node code in `api/`; the tutor simply falls back to its built-in bank.
+
+1. Push this folder to a GitHub repository.
+2. In the repository open **Settings → Pages**.
+3. Under **Build and deployment**, choose **Deploy from a branch**, select `main` and `/ (root)`, then save.
+4. Open `https://YOUR-USERNAME.github.io/REPO/`.
+
+The included `.nojekyll` file stops GitHub from processing the app files. Paths are relative, so a project page in a subfolder works, and the service worker caches the tutor after the first visit for offline use.
+
+### Firebase Hosting — static only
+
+Firebase Hosting can serve the app, and the built-in tutor works fully. The `api/*.js` functions cannot run there, so Gemini AI and chat need Render or Vercel.
+
+1. Install the CLI: `npm i -g firebase-tools`
+2. `firebase login`, then create a project at https://console.firebase.google.com
+3. Create `.firebaserc` in this folder:
+   ```json
+   { "projects": { "default": "your-project-id" } }
+   ```
+4. `firebase deploy --only hosting`
+
+`firebase.json` is already included with sensible cache and security headers.
+
+## Optional: turn on the Gemini AI tutor
+
+Add `GEMINI_API_KEY` to your host's environment variables. The key stays on the server; the browser never sees it. When the key is missing or the API is down, the tutor quietly falls back to the built-in bank. Change the model with `GEMINI_MODEL` (default `gemini-2.5-flash`).
+
+## Optional: turn on chat
+
+Chat needs Upstash Redis (free tier).
+
+1. In Vercel open **Storage → Upstash for Redis**, create a free database and connect it. On Render, create one at https://upstash.com and copy the REST URL and token.
+2. Set `UPSTASH_REDIS_REST_URL`, `UPSTASH_REDIS_REST_TOKEN` and `CHAT_SECRET` (a long random string, 32+ characters).
+3. Redeploy. The Chat tab then supports accounts, direct messages and groups with a 6-character invite code.
+
+Without these variables the Chat tab shows "Chat is not available yet"; everything else keeps working.
+
+**Before opening chat to students:** there are no moderation tools yet (no report or block button, no way to remove a user). Messages are stored in Redis, not end-to-end encrypted. Share it with people you know and keep an eye on it.
+
+## What the tutor can do
+
+- **Built-in questions:** 12,000+ answers covering number names and Roman numerals, synonyms and antonyms, idioms, proverbs, phrasal verbs, collective nouns and one-word substitutions; 190+ countries and US states; the chemical elements and common compounds; inventions and discoveries; SI units, vitamins and the human body; history dates, US Presidents, books and authors, computer full forms, shortcuts and file types; national parks, monuments, organisations, sports and important days; plus the original science, social science, grammar and general-knowledge concepts.
+- **Maths with steps:** arithmetic, percentages and discounts, square roots, squares and cubes, LCM/HCF, averages, primes and factors, area, perimeter, volume, Pythagoras, simple and compound interest, profit and loss, speed and distance, unit conversion (length, mass, volume, time, data, °C/°F), linear and quadratic equations, factorials and multiplication tables.
+- **Conversation:** greetings, help, quiz guidance and study motivation.
+- **Related questions:** after an answer it suggests nearby questions, so a student can keep exploring.
+
+Ask in plain English, for example:
+
+```
+What is photosynthesis?
+Solve 2x + 5 = 17
+What is the capital of Australia?
+What is a noun?
+15% of 240
+```
+
+## What is in the box
+
+| File | Purpose |
+| --- | --- |
+| `index.html`, `styles.css`, `app.js` | The app shell and screens |
+| `tutor.js` | Built-in tutor engine: search, ranking, maths solver, fallbacks |
+| `tutor-kb.js`, `tutor-concepts.js` | The question-and-answer bank |
+| `bank.js`, `facts1.js`, `facts2.js`, `facts3.js` | Quiz question bank (shared with the tutor) |
+| `api/ai.js` | Optional Gemini proxy: tutor, task splitting, quiz writing. Server-side key, input limits, per-IP rate limit |
+| `api/chat.js`, `chat.js` | Optional chat: accounts, direct messages, groups |
+| `server.js` | Zero-dependency Node server used by Render; serves the site and the API routes |
+| `render.yaml` | Render Blueprint |
+| `firebase.json` | Firebase Hosting config (static) |
+| `vercel.json` | Vercel security headers and function timeouts |
+| `sw.js`, `manifest.webmanifest`, icons | Installable app that opens offline |
+
+## Things to know
+
+- Progress (XP, streak, tasks, sessions) is stored in each visitor's browser using `localStorage`. It does not sync between devices. Chat accounts are separate.
+- The built-in tutor works offline after the first visit because the service worker caches the app and the knowledge base.
+- The rate limit in `api/ai.js` is per server instance, so it is a safety net, not a hard cap. Set a spending limit on your Google AI Studio project if you enable AI.
+- To change the tutor's data, edit `tutor-kb.js` or `tutor-concepts.js`; entries are `{ q, a, t }` (question, answer, tags). The engine indexes them automatically.
