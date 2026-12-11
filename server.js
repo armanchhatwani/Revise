@@ -28,6 +28,8 @@ const ROOT = __dirname;
 const PORT = Number(process.env.PORT) || 3000;
 const AI = require("./api/ai.js");
 const CHAT = require("./api/chat.js");
+const UPLOAD = require("./api/upload.js");
+const FILE = require("./api/file.js");
 
 const MIME = {
   ".html": "text/html; charset=utf-8",
@@ -55,8 +57,8 @@ const SECURITY = {
   "X-Content-Type-Options": "nosniff",
   "X-Frame-Options": "DENY",
   "Referrer-Policy": "strict-origin-when-cross-origin",
-  "Permissions-Policy": "camera=(), microphone=(), geolocation=()",
-  "Content-Security-Policy": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self'; manifest-src 'self'; worker-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
+  "Permissions-Policy": "camera=(self), microphone=(self), geolocation=()",
+  "Content-Security-Policy": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data: blob: https://*.public.blob.vercel-storage.com; media-src 'self' blob: https://*.public.blob.vercel-storage.com; connect-src 'self'; manifest-src 'self'; worker-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
 };
 
 function readBody(req) {
@@ -65,7 +67,7 @@ function readBody(req) {
     let size = 0;
     req.on("data", c => {
       size += c.length;
-      if (size > 1024 * 1024) { reject(new Error("too_large")); req.destroy(); return; }
+      if (size > 6 * 1024 * 1024) { reject(new Error("too_large")); req.destroy(); return; }
       chunks.push(c);
     });
     req.on("end", () => resolve(Buffer.concat(chunks).toString("utf8")));
@@ -124,6 +126,8 @@ const server = http.createServer(async (req, res) => {
     const pathname = u.pathname;
     if (pathname === "/api/ai" || pathname === "/api/ai/") return await api(req, res, AI);
     if (pathname === "/api/chat" || pathname === "/api/chat/") return await api(req, res, CHAT);
+    if (pathname === "/api/upload" || pathname === "/api/upload/") return await api(req, res, UPLOAD);
+    if (pathname === "/api/file" || pathname === "/api/file/") return await api(req, res, FILE);
     if (pathname.startsWith("/api/")) return fail(res, 404, "Not found");
     if (req.method !== "GET" && req.method !== "HEAD") return fail(res, 405, "Method not allowed");
     Promise.resolve(staticFile(req, res, pathname));

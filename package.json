@@ -1,6 +1,6 @@
 {
   "name": "padhai-desk",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "private": true,
   "description": "Study desk: focus timer, planner, built-in tutor, quizzes, streaks and XP",
   "main": "server.js",
@@ -8,5 +8,8 @@
     "start": "node server.js",
     "dev": "node server.js"
   },
-  "engines": { "node": ">=18" }
+  "dependencies": {
+    "@vercel/blob": "^2.9.0"
+  },
+  "engines": { "node": ">=20" }
 }

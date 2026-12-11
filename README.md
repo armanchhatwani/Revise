@@ -14,14 +14,14 @@ python3 -m http.server 8080
 
 Open http://localhost:8080. The tutor, timer, planner, practice quiz and progress all work. AI and chat need the server below.
 
-**Full app with the optional APIs (Node 18+):**
+**Full app with the optional APIs (Node 20+):**
 
 ```
 cp .env.example .env     # optional: add a Gemini key and chat settings
 npm start
 ```
 
-Open http://localhost:3000. There are no npm dependencies to install. The server reads `.env` automatically; on Render or Vercel, set the same values in the dashboard instead.
+Open http://localhost:3000. Run `npm install` once so chat attachments can use the Vercel Blob SDK. The server reads `.env` automatically; on Render or Vercel, set the same values in the dashboard instead.
 
 ## Deploy
 
@@ -82,6 +82,14 @@ Chat needs Upstash Redis (free tier).
 
 Without these variables the Chat tab shows "Chat is not available yet"; everything else keeps working.
 
+### Optional: chat media and calls
+
+**Attachments (images, voice notes, short videos and files):** these work as soon as chat is set up, with no extra service. Small files fall back to the Upstash Redis database and are served by `/api/file` for 30 days. For larger files or a permanent CDN, create a free **public** Blob store in Vercel under **Storage → Blob** and connect it to the project: Vercel adds `BLOB_READ_WRITE_TOKEN` automatically and new uploads go to Blob instead. Redeploy after connecting it. Files are limited to **3 MB** so they fit inside Vercel's function request limit — that is enough for photos, a 2-minute voice note or a short video clip. Large images are compressed in the browser before upload. Calls do not need Blob.
+
+**Voice and video calls:** these are 1-to-1 WebRTC calls available from a direct message. The two browsers exchange offers, answers and ICE candidates through the existing Redis-backed chat API; audio and video go directly between the browsers, not through the server. Calls ring only while both people have the app open on the Chat tab. No account or extra service is needed. A STUN server is used, but there is no TURN relay, so calls can fail on very strict school or mobile networks. Group calls are not supported.
+
+The site's security headers allow camera and microphone for the app itself (`camera=(self), microphone=(self)`); photos, voice notes and videos are allowed from the same site and from the Blob CDN.
+
 **Before opening chat to students:** there are no moderation tools yet (no report or block button, no way to remove a user). Messages are stored in Redis, not end-to-end encrypted. Share it with people you know and keep an eye on it.
 
 ## What the tutor can do
@@ -111,7 +119,8 @@ What is a noun?
 | `tutor-kb.js`, `tutor-concepts.js` | The question-and-answer bank |
 | `bank.js`, `facts1.js`, `facts2.js`, `facts3.js` | Quiz question bank (shared with the tutor) |
 | `api/ai.js` | Optional Gemini proxy: tutor, task splitting, quiz writing. Server-side key, input limits, per-IP rate limit |
-| `api/chat.js`, `chat.js` | Optional chat: accounts, direct messages, groups |
+| `api/chat.js`, `chat.js` | Optional chat: accounts, direct messages, groups, media messages and WebRTC call signalling |
+| `api/upload.js`, `api/file.js` | Authenticated attachment uploads, plus the Redis fallback that serves small files |
 | `server.js` | Zero-dependency Node server used by Render; serves the site and the API routes |
 | `render.yaml` | Render Blueprint |
 | `firebase.json` | Firebase Hosting config (static) |

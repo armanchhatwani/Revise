@@ -1,16 +1,35 @@
 "use strict";
-/* Padhai Desk chat: sign in, direct messages, group chats. Talks to /api/chat and polls for new messages. */
+/* Padhai Desk chat: sign in, direct messages, group chats, media and calls.
+   Talks to /api/chat (messages and WebRTC signalling) and /api/upload (Vercel Blob). */
 (function () {
-  const API = "/api/chat", TOKEN_KEY = "padhai-chat-v1", SEEN_KEY = "padhai-chat-seen-v1";
-  const C = { ok: null, token: "", name: "", rooms: [], cur: null, msgs: new Map(), seen: {}, mode: "signin", panel: "", busy: false, sending: false };
-  let pollT = null, listT = null;
+  const API = "/api/chat", UPLOAD = "/api/upload", TOKEN_KEY = "padhai-chat-v1", SEEN_KEY = "padhai-chat-seen-v1";
+  const MAX_FILE = 3 * 1024 * 1024, MAX_VOICE_MS = 2 * 60 * 1000;
+  const KIND_LABEL = { image: "📷 Photo", video: "🎬 Video", audio: "🎤 Voice message", file: "📎 File" };
+  const EMOJI = "😀 😃 😄 😁 😆 😅 😂 🤣 😊 😇 🙂 🙃 😉 😌 😍 🥰 😘 😗 😙 😚 😋 😛 😜 😝 🤪 🤗 🤭 🤫 🤔 🤐 😐 😑 😶 😏 😒 🙄 😬 😮 😱 😨 😰 😥 😓 🤯 😳 🥺 😢 😭 😤 😠 😡 🤬 🤯 😴 🤤 😪 😵 🤐 🥴 🤢 🤮 🤧 😷 🤒 🤕 🤑 🤠 😈 👿 👻 💀 👽 🤖 💩 👍 👎 👌 ✌️ 🤞 🤟 🤘 👊 ✊ 👏 🙌 👐 🤲 🙏 💪 🫶 ❤️ 🧡 💛 💚 💙 💜 🖤 🤍 💔 ✨ ⭐ 🌟 🔥 💯 ✅ ❌ ⚠️ 📚 📖 ✏️ 📝 🎯 🏆 🥇 🎓 💡 🔔 ⏰ 📅 🚀 🌈 ☀️ 🌙 🍎 🍕 ☕".split(" ");
+
+  const C = {
+    ok: null, upload: null, token: "", name: "", rooms: [], cur: null, msgs: new Map(), seen: {},
+    mode: "signin", panel: "", busy: false, sending: false, attach: null, rec: null, emoji: false
+  };
+  let pollT = null, listT = null, sigT = null;
+
+  const CALL = {
+    pc: null, stream: null, remote: null, room: "", peer: "", callId: "", media: "audio", role: "",
+    state: "idle", incoming: null, pendingIce: [], seen: new Set(), ringT: null, tickT: null, startedAt: 0,
+    muted: false, camOff: false
+  };
+
   const view = () => location.hash.slice(1) === "chat";
   const ERR = {
     bad_name: "Usernames use 3 to 20 letters, numbers or underscores.", bad_password: "Password needs at least 6 characters.",
     name_taken: "That username is taken. Try another.", bad_login: "Wrong username or password.", rate_limited: "Too many tries. Wait a minute.",
     no_user: "No one has that username yet.", bad_code: "That invite code is not valid.", group_full: "That group is full (50 people).",
     too_many_rooms: "You have reached the limit of 60 chats.", bad_group_name: "Give the group a name of at least 2 letters.",
-    not_member: "You are not in that chat any more.", empty: "Type a message first.", not_configured: "Chat is not set up on this site yet."
+    not_member: "You are not in that chat any more.", empty: "Type a message first.", not_configured: "Chat is not set up on this site yet.",
+    network: "You are offline. Check your connection.", signed_out: "Please sign in again.",
+    file_too_large: "That file is too big. Keep it under 3 MB.", bad_file: "That file type is not supported.",
+    bad_attachment: "That attachment could not be sent.", upload_not_configured: "Attachments are not set up on this site yet.",
+    upload_failed: "The upload failed. Try again.", bad_call: "The call could not connect."
   };
   const say = e => toast(ERR[e && e.code] || "Something went wrong. Try again.");
 
@@ -18,15 +37,18 @@
   try { C.seen = JSON.parse(localStorage.getItem(SEEN_KEY) || "{}") || {}; } catch (e) {}
   const saveSeen = () => { try { localStorage.setItem(SEEN_KEY, JSON.stringify(C.seen)); } catch (e) {} };
 
-  async function api(body) {
+  async function request(path, body) {
     let res;
-    try { res = await fetch(API, { method: "POST", headers: Object.assign({ "Content-Type": "application/json" }, C.token ? { Authorization: "Bearer " + C.token } : {}), body: JSON.stringify(body) }); }
-    catch (e) { throw { code: "network" }; }
+    try {
+      res = await fetch(path, { method: "POST", headers: Object.assign({ "Content-Type": "application/json" }, C.token ? { Authorization: "Bearer " + C.token } : {}), body: JSON.stringify(body) });
+    } catch (e) { throw { code: "network" }; }
     let j = null; try { j = await res.json(); } catch (e) {}
     if (res.status === 401 && C.token && body.action !== "login") { signOut(true); throw { code: "signed_out" }; }
     if (!res.ok) throw { code: (j && j.error) || "upstream_error" };
     return j || {};
   }
+  const api = body => request(API, body);
+  const upload = body => request(UPLOAD, body);
 
   /* ---------- session ---------- */
   function setSession(j) {
@@ -38,6 +60,7 @@
   function signOut(expired) {
     C.token = ""; C.name = ""; C.rooms = []; C.cur = null; C.msgs = new Map(); C.panel = ""; stopTimers();
     try { localStorage.removeItem(TOKEN_KEY); } catch (e) {}
+    if (CALL.state !== "idle" || CALL.incoming) endCall({ notify: false, silent: true });
     if (expired) toast("Please sign in again."); render(); updateDot();
   }
 
@@ -60,6 +83,10 @@
     } catch (e) { if (e.code === "not_member") { C.cur = null; render(); refreshRooms(); } }
     finally { C.busy = false; }
   }
+  async function pollSignals() {
+    if (!C.token) return;
+    try { const j = await api({ action: "signals" }); if (j.signals && j.signals.length) handleSignals(j.signals); } catch (e) {}
+  }
   function markSeen() {
     const r = C.rooms.find(x => x.id === C.cur); if (!r || !C.msgs.size) return;
     const top = Math.max(...C.msgs.keys()); if ((C.seen[r.id] || 0) < top) { C.seen[r.id] = top; saveSeen(); updateDot(); renderList(); }
@@ -71,11 +98,17 @@
     stopTimers(); if (!C.token) return;
     const loop = () => { if (view() && !document.hidden) poll(); pollT = setTimeout(loop, 3000); };
     const list = () => { if (!document.hidden) refreshRooms(); listT = setTimeout(list, view() ? 8000 : 20000); };
-    pollT = setTimeout(loop, 3000); listT = setTimeout(list, 8000);
+    const sig = async () => {
+      const busy = CALL.state !== "idle" || !!CALL.incoming;
+      if ((view() || busy) && !document.hidden) await pollSignals();
+      sigT = setTimeout(sig, busy ? 1200 : 2500);
+    };
+    pollT = setTimeout(loop, 3000); listT = setTimeout(list, 8000); sigT = setTimeout(sig, 1200);
   }
-  function stopTimers() { clearTimeout(pollT); clearTimeout(listT); }
+  function stopTimers() { clearTimeout(pollT); clearTimeout(listT); clearTimeout(sigT); }
 
   async function openRoom(id) {
+    if (id !== C.cur) { clearAttachment(); C.emoji = false; }
     C.cur = id; C.msgs = new Map(); C.panel = ""; render();
     try {
       const j = await api({ action: "poll", room: id, since: 0 });
@@ -102,20 +135,378 @@
       if (j.code) toast("Group created. Invite code: " + j.code);
     } catch (er) { say(er); } finally { btn.disabled = false; }
   }
-  async function send() {
-    const t = $("#chatIn"); const text = t.value.trim(); if (!text || C.sending || !C.cur) return;
-    C.sending = true; $("#chatSend").disabled = true;
-    try { const j = await api({ action: "send", room: C.cur, text }); t.value = ""; C.msgs.set(j.msg.s, j.msg); renderMsgs(true); const r = C.rooms.find(x => x.id === C.cur); if (r) { r.seq = Math.max(r.seq, j.msg.s); r.last = { u: j.msg.u, t: j.msg.t.slice(0, 80), ts: j.msg.ts }; } markSeen(); renderList(); }
-    catch (er) { say(er); } finally { C.sending = false; const b = $("#chatSend"); if (b) b.disabled = false; t.focus(); }
+
+  const previewOf = m => m && m.kind && m.kind !== "text" ? (KIND_LABEL[m.kind] || "📎 File") + (m.t ? ": " + m.t : "") : String((m && m.t) || "");
+  const fmtSize = n => { n = Number(n) || 0; return n < 1024 ? n + " B" : n < 1048576 ? (n / 1024).toFixed(n < 10240 ? 1 : 0) + " KB" : (n / 1048576).toFixed(1) + " MB"; };
+  const fmtClock = s => Math.floor(s / 60) + ":" + String(Math.max(0, Math.floor(s % 60))).padStart(2, "0");
+  const safeBlob = u => {
+    try {
+      const x = new URL(String(u), location.href);
+      if (x.origin === location.origin && x.pathname === "/api/file" && /^[a-f0-9]{32}$/.test(x.searchParams.get("id") || "")) return x.pathname + x.search;
+      return x.protocol === "https:" && x.hostname.endsWith(".public.blob.vercel-storage.com") && x.pathname.startsWith("/chat/") ? x.href : "";
+    } catch (e) { return ""; }
+  };
+
+  function file64(file) {
+    return new Promise((resolve, reject) => {
+      const r = new FileReader();
+      r.onload = () => { const s = String(r.result || ""); resolve(s.slice(s.indexOf(",") + 1)); };
+      r.onerror = () => reject({ code: "upload_failed" });
+      r.readAsDataURL(file);
+    });
   }
+
+  async function send() {
+    const t = $("#chatIn"); if (!t) return;
+    const text = t.value.trim();
+    if (C.rec) { toast("Tap ■ to stop the voice recording first."); return; }
+    if (!C.cur || C.sending) return;
+    if (!text && !C.attach) { toast("Type a message or attach a file."); return; }
+    C.sending = true; setSending(true);
+    const att = C.attach;
+    try {
+      let extra = {};
+      if (att) {
+        if (att.file.size > MAX_FILE) throw { code: "file_too_large" };
+        const up = await upload({ name: att.file.name || "file", type: att.file.type || "", size: att.file.size, data: await file64(att.file) });
+        extra = { kind: att.kind, url: up.url, name: up.name, size: up.size, mime: up.type, dur: att.dur || 0 };
+      }
+      const j = await api(Object.assign({ action: "send", room: C.cur, text }, extra));
+      t.value = ""; if (C.attach === att) clearAttachment(); C.emoji = false;
+      C.msgs.set(j.msg.s, j.msg);
+      const r = C.rooms.find(x => x.id === C.cur);
+      if (r) { r.seq = Math.max(r.seq, j.msg.s); r.last = { u: j.msg.u, t: previewOf(j.msg).slice(0, 80), ts: j.msg.ts }; }
+      markSeen(); renderList(); renderMsgs(true); renderEmoji(); renderAttachBar();
+    } catch (er) { say(er); }
+    finally { C.sending = false; setSending(false); if (t) t.focus(); }
+  }
+  function setSending(on) { const b = $("#chatSend"); if (b) { b.disabled = on; b.textContent = on ? "Sending…" : "Send"; } }
+
   async function leave() {
     const r = C.rooms.find(x => x.id === C.cur); if (!r) return;
     if (!$("#leaveBtn").dataset.sure) { const b = $("#leaveBtn"); b.dataset.sure = "1"; b.textContent = "Tap again to leave"; setTimeout(() => { b.dataset.sure = ""; b.textContent = "Leave"; }, 3500); return; }
     try { await api({ action: "leave", room: r.id }); C.cur = null; await refreshRooms(); render(); toast("You left the chat."); } catch (er) { say(er); }
   }
   async function showMembers() {
-    try { const j = await api({ action: "members", room: C.cur }); const r = C.rooms.find(x => x.id === C.cur);
-      $("#chatInfo").textContent = (r && r.code ? "Invite code " + r.code + " · " : "") + "Members: " + j.members.join(", "); } catch (er) { say(er); }
+    try {
+      const j = await api({ action: "members", room: C.cur }); const r = C.rooms.find(x => x.id === C.cur);
+      $("#chatInfo").textContent = (r && r.code ? "Invite code " + r.code + " · " : "") + "Members: " + j.members.join(", ");
+    } catch (er) { say(er); }
+  }
+
+  /* ---------- attachments ---------- */
+  async function normalizeFile(file) {
+    if (!/^image\/(jpeg|png|webp)$/.test(file.type) || file.size <= 2.4 * 1024 * 1024) return file;
+    try {
+      const url = URL.createObjectURL(file);
+      const img = await new Promise((resolve, reject) => { const i = new Image(); i.onload = () => resolve(i); i.onerror = reject; i.src = url; });
+      const scale = Math.min(1, 1600 / Math.max(img.naturalWidth, img.naturalHeight));
+      const c = document.createElement("canvas");
+      c.width = Math.max(1, Math.round(img.naturalWidth * scale));
+      c.height = Math.max(1, Math.round(img.naturalHeight * scale));
+      const ctx = c.getContext("2d");
+      ctx.fillStyle = "#fff"; ctx.fillRect(0, 0, c.width, c.height); ctx.drawImage(img, 0, 0, c.width, c.height);
+      const blob = await new Promise(r => c.toBlob(r, "image/jpeg", 0.82));
+      URL.revokeObjectURL(url);
+      if (blob && blob.size < file.size) return new File([blob], (file.name || "photo").replace(/\.[^.]+$/, "") + ".jpg", { type: "image/jpeg" });
+      return file;
+    } catch (e) { return file; }
+  }
+  function pickFile() {
+    if (C.upload === false) { toast(ERR.upload_not_configured); return; }
+    const inp = h("input", { type: "file", accept: "image/*,video/*,audio/*,.pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt,.csv,.zip", style: "display:none" });
+    inp.onchange = async () => {
+      const f = inp.files && inp.files[0]; inp.remove(); if (!f) return;
+      setAttachment(await normalizeFile(f));
+    };
+    document.body.append(inp); inp.click();
+  }
+  function setAttachment(file, kind, dur) {
+    clearAttachment();
+    if (file.size > MAX_FILE) { toast(ERR.file_too_large); return; }
+    const k = kind || (/^image\//.test(file.type) ? "image" : /^video\//.test(file.type) ? "video" : /^audio\//.test(file.type) ? "audio" : "file");
+    C.attach = { file, kind: k, dur: dur || 0, url: URL.createObjectURL(file) };
+    C.emoji = false; renderAttachBar(); renderEmoji();
+  }
+  function clearAttachment() {
+    if (C.attach && C.attach.url) { try { URL.revokeObjectURL(C.attach.url); } catch (e) {} }
+    C.attach = null; renderAttachBar();
+  }
+  function renderAttachBar() {
+    const bar = $("#attachBar"); if (!bar) return;
+    if (C.rec) {
+      bar.hidden = false;
+      bar.replaceChildren(h("span", { class: "rec-dot", "aria-hidden": "true" }, "●"), h("span", {}, "Recording voice message · " + fmtClock((Date.now() - C.rec.started) / 1000)),
+        h("button", { class: "linkbtn danger", type: "button", onclick: () => stopRecording() }, "Stop"));
+      return;
+    }
+    const a = C.attach;
+    if (!a) { bar.hidden = true; bar.replaceChildren(); return; }
+    bar.hidden = false;
+    const thumb = a.kind === "image" ? h("img", { class: "attach-thumb", src: a.url, alt: "" }) : h("span", { class: "attach-ico", "aria-hidden": "true" }, a.kind === "video" ? "🎬" : a.kind === "audio" ? "🎤" : "📎");
+    bar.replaceChildren(thumb,
+      h("span", { class: "attach-meta" }, h("b", {}, a.file.name || "File"), h("span", { class: "small muted" }, fmtSize(a.file.size) + (a.dur ? " · " + fmtClock(a.dur / 1000) : ""))),
+      h("button", { class: "linkbtn danger", type: "button", title: "Remove attachment", onclick: () => clearAttachment() }, "Remove"));
+  }
+  function renderMic() {
+    const b = $("#micBtn"); if (!b) return;
+    const on = !!C.rec;
+    b.classList.toggle("recording", on); b.setAttribute("aria-pressed", String(on));
+    b.title = on ? "Stop recording" : "Record a voice message"; b.textContent = on ? "■" : "🎤";
+  }
+  function stopRecording() { if (C.rec) C.rec.stop(); }
+  async function toggleRecording() {
+    if (C.upload === false) { toast(ERR.upload_not_configured); return; }
+    if (C.rec) { stopRecording(); return; }
+    if (!navigator.mediaDevices || !window.MediaRecorder) { toast("Voice recording is not supported in this browser."); return; }
+    let stream;
+    try { stream = await navigator.mediaDevices.getUserMedia({ audio: true }); }
+    catch (e) { toast("Allow microphone access to record a voice message."); return; }
+    let rec;
+    try {
+      const mime = MediaRecorder.isTypeSupported("audio/webm;codecs=opus") ? "audio/webm;codecs=opus" : MediaRecorder.isTypeSupported("audio/mp4") ? "audio/mp4" : "";
+      rec = mime ? new MediaRecorder(stream, { mimeType: mime }) : new MediaRecorder(stream);
+    } catch (e) { stream.getTracks().forEach(t => t.stop()); toast("Voice recording is not supported in this browser."); return; }
+    const chunks = [], started = Date.now();
+    const tick = setInterval(() => renderAttachBar(), 500);
+    const stop = () => { if (!C.rec) return; try { if (rec.state !== "inactive") rec.stop(); } catch (e) {} };
+    rec.ondataavailable = e => { if (e.data && e.data.size) chunks.push(e.data); };
+    rec.onstop = () => {
+      clearInterval(tick); stream.getTracks().forEach(t => t.stop());
+      const dur = Date.now() - started;
+      C.rec = null; renderMic();
+      if (dur < 600 || !chunks.length) { renderAttachBar(); toast("Too short. Hold on a little longer."); return; }
+      const type = (rec.mimeType || "audio/webm").split(";")[0];
+      const ext = /mp4/.test(type) ? "m4a" : "webm";
+      const blob = new Blob(chunks, { type });
+      if (blob.size > MAX_FILE) { renderAttachBar(); toast(ERR.file_too_large); return; }
+      setAttachment(new File([blob], "voice-" + Date.now() + "." + ext, { type }), "audio", dur);
+    };
+    C.rec = { rec, stream, started, stop };
+    try { rec.start(250); } catch (e) { C.rec = null; clearInterval(tick); stream.getTracks().forEach(t => t.stop()); renderMic(); toast("Could not start recording."); return; }
+    renderMic(); renderAttachBar();
+    setTimeout(() => { if (C.rec && C.rec.rec === rec) stop(); }, MAX_VOICE_MS);
+  }
+
+  /* ---------- emoji ---------- */
+  function renderEmoji() {
+    const p = $("#emojiPop"); if (!p) return;
+    p.hidden = !C.emoji;
+    if (!p.childElementCount) p.replaceChildren(...EMOJI.map(e => h("button", { class: "emoji", type: "button", "aria-label": "Insert " + e, onclick: () => insertEmoji(e) }, e)));
+  }
+  function insertEmoji(e) {
+    const t = $("#chatIn"); if (!t) return;
+    const s = t.selectionStart == null ? t.value.length : t.selectionStart;
+    const en = t.selectionEnd == null ? s : t.selectionEnd;
+    t.value = t.value.slice(0, s) + e + t.value.slice(en);
+    t.focus(); const pos = s + e.length;
+    try { t.setSelectionRange(pos, pos); } catch (err) {}
+    C.emoji = false; renderEmoji();
+  }
+
+  /* ---------- WebRTC calls ---------- */
+  const callSupported = () => !!(window.RTCPeerConnection && navigator.mediaDevices && navigator.mediaDevices.getUserMedia);
+  const rndId = () => {
+    try { return (crypto.randomUUID ? crypto.randomUUID() : Math.random().toString(36).slice(2) + Date.now().toString(36)).replace(/-/g, "").slice(0, 32); }
+    catch (e) { return Math.random().toString(36).slice(2) + Date.now().toString(36); }
+  };
+  function postSignal(room, callId, media, type, extra) {
+    return api(Object.assign({ action: "signal", room, type, callId, media }, extra || {})).catch(() => {});
+  }
+  const sendSignal = (type, extra) => CALL.room && CALL.callId ? postSignal(CALL.room, CALL.callId, CALL.media, type, extra) : Promise.resolve();
+
+  function setupPeer(stream) {
+    if (CALL.pc) { try { CALL.pc.close(); } catch (e) {} }
+    CALL.remote = new MediaStream();
+    const pc = new RTCPeerConnection({ iceServers: [{ urls: ["stun:stun.l.google.com:19302", "stun:stun1.l.google.com:19302"] }] });
+    CALL.pc = pc;
+    stream.getTracks().forEach(t => pc.addTrack(t, stream));
+    pc.ontrack = e => {
+      if (e.streams && e.streams[0]) {
+        e.streams[0].getTracks().forEach(t => { if (!CALL.remote.getTracks().some(x => x.id === t.id)) CALL.remote.addTrack(t); });
+      } else if (!CALL.remote.getTracks().some(x => x.id === e.track.id)) CALL.remote.addTrack(e.track);
+      renderCall();
+    };
+    pc.onicecandidate = e => {
+      if (!e.candidate) return;
+      const c = e.candidate;
+      sendSignal("ice", { candidate: { candidate: c.candidate, sdpMid: c.sdpMid, sdpMLineIndex: c.sdpMLineIndex } });
+    };
+    pc.onconnectionstatechange = () => {
+      if (CALL.pc !== pc) return;
+      if (pc.connectionState === "connected") {
+        clearTimeout(CALL.ringT); CALL.ringT = null;
+        if (CALL.state !== "active") { CALL.state = "active"; CALL.startedAt = Date.now(); startCallTick(); renderCall(); }
+      } else if (pc.connectionState === "failed" && CALL.state !== "idle") {
+        endCall({ notify: false, silent: true }); toast("Call disconnected.");
+      }
+    };
+    return pc;
+  }
+  async function flushIce() {
+    if (!CALL.pc) return;
+    const q = CALL.pendingIce; CALL.pendingIce = [];
+    for (const c of q) { try { await CALL.pc.addIceCandidate(c); } catch (e) {} }
+  }
+
+  async function startCall(media) {
+    const r = C.rooms.find(x => x.id === C.cur);
+    if (!r || r.type !== "dm") { toast("Calls work in direct messages."); return; }
+    if (CALL.state !== "idle" || CALL.incoming) { toast("You are already in a call."); return; }
+    if (!callSupported()) { toast("Calls are not supported in this browser."); return; }
+    const isVideo = media === "video";
+    Object.assign(CALL, { room: r.id, peer: r.name, callId: rndId(), media: isVideo ? "video" : "audio", role: "caller", state: "calling", incoming: null, pendingIce: [], startedAt: 0, muted: false, camOff: false });
+    renderCall();
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: isVideo });
+      if (CALL.state !== "calling") { stream.getTracks().forEach(t => t.stop()); return; }
+      CALL.stream = stream; setupPeer(stream); renderCall();
+      const offer = await CALL.pc.createOffer();
+      await CALL.pc.setLocalDescription(offer);
+      await sendSignal("offer", { sdp: offer.sdp });
+      CALL.ringT = setTimeout(() => {
+        if (CALL.state === "calling") { endCall({ notify: true, silent: true }); toast("No answer. Try again later."); }
+      }, 45000);
+    } catch (e) {
+      if (CALL.state !== "idle") endCall({ notify: false, silent: true });
+      toast(isVideo ? "Allow camera and microphone access to make a video call." : "Allow microphone access to make a voice call.");
+    }
+  }
+
+  function handleSignals(list) {
+    for (const s of list) {
+      if (!s || !s.id || CALL.seen.has(s.id)) continue;
+      CALL.seen.add(s.id);
+      if (s.type === "offer") {
+        if (Date.now() - s.ts > 60000) continue;
+        if (CALL.state !== "idle" || CALL.incoming) { postSignal(s.room, s.callId, s.media, "decline"); continue; }
+        Object.assign(CALL, { room: s.room, peer: s.from, callId: s.callId, media: s.media === "video" ? "video" : "audio", role: "callee", state: "ringing", incoming: s, pendingIce: [], startedAt: 0, muted: false, camOff: false });
+        clearTimeout(CALL.ringT);
+        CALL.ringT = setTimeout(() => {
+          if (CALL.incoming && CALL.callId === s.callId) { endCall({ notify: false, silent: true }); toast("Missed call."); }
+        }, 45000);
+        renderCall();
+        try { if (navigator.vibrate) navigator.vibrate([150, 80, 150]); } catch (e) {}
+        continue;
+      }
+      if (s.room !== CALL.room || s.callId !== CALL.callId) continue;
+      if (s.type === "answer") {
+        if (CALL.role === "caller" && CALL.pc && CALL.state === "calling") {
+          CALL.pc.setRemoteDescription({ type: "answer", sdp: s.sdp }).then(flushIce).then(() => {
+            if (CALL.state === "calling") { CALL.state = "active"; CALL.startedAt = Date.now(); clearTimeout(CALL.ringT); startCallTick(); renderCall(); }
+          }).catch(() => {});
+        }
+      } else if (s.type === "ice") {
+        if (CALL.pc && CALL.pc.remoteDescription) CALL.pc.addIceCandidate(s.candidate).catch(() => {});
+        else CALL.pendingIce.push(s.candidate);
+      } else if (s.type === "decline") {
+        if (CALL.state === "calling") { endCall({ notify: false, silent: true }); toast("@" + s.from + " declined the call."); }
+      } else if (s.type === "hangup") {
+        if (CALL.state !== "idle" || CALL.incoming) { endCall({ notify: false, silent: true }); toast("Call ended."); }
+      }
+    }
+  }
+
+  async function acceptCall() {
+    const inc = CALL.incoming; if (!inc) return;
+    const isVideo = inc.media === "video";
+    if (C.cur !== inc.room) openRoom(inc.room);
+    CALL.incoming = null; CALL.state = "connecting"; renderCall();
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: isVideo });
+      if (CALL.state !== "connecting") { stream.getTracks().forEach(t => t.stop()); return; }
+      CALL.stream = stream; setupPeer(stream); renderCall();
+      await CALL.pc.setRemoteDescription({ type: "offer", sdp: inc.sdp });
+      await flushIce();
+      const ans = await CALL.pc.createAnswer();
+      await CALL.pc.setLocalDescription(ans);
+      await sendSignal("answer", { sdp: ans.sdp });
+    } catch (e) {
+      endCall({ notify: true, silent: true });
+      toast(isVideo ? "Allow camera and microphone access to answer." : "Allow microphone access to answer.");
+    }
+  }
+
+  function declineCall() {
+    const room = CALL.room, callId = CALL.callId, media = CALL.media, had = !!CALL.incoming;
+    endCall({ notify: false, silent: true });
+    if (had && room && callId) postSignal(room, callId, media, "decline");
+    toast("Call declined.");
+  }
+
+  function endCall(opts) {
+    opts = opts || {};
+    const was = CALL.state, room = CALL.room, callId = CALL.callId, media = CALL.media;
+    const notify = opts.notify !== false && was !== "idle" && !!room && !!callId;
+    clearTimeout(CALL.ringT); clearInterval(CALL.tickT); CALL.ringT = null; CALL.tickT = null;
+    if (CALL.stream) { try { CALL.stream.getTracks().forEach(t => t.stop()); } catch (e) {} }
+    if (CALL.pc) { try { CALL.pc.close(); } catch (e) {} }
+    Object.assign(CALL, { pc: null, stream: null, remote: null, room: "", peer: "", callId: "", media: "audio", role: "", state: "idle", incoming: null, pendingIce: [], startedAt: 0, muted: false, camOff: false });
+    renderCall();
+    if (notify) postSignal(room, callId, media, "hangup");
+    if (!opts.silent && was !== "idle") toast("Call ended.");
+  }
+  function toggleMute() {
+    if (!CALL.stream) return;
+    const t = CALL.stream.getAudioTracks()[0]; if (!t) return;
+    t.enabled = !t.enabled; CALL.muted = !t.enabled; renderCall();
+  }
+  function toggleCam() {
+    if (!CALL.stream) return;
+    const t = CALL.stream.getVideoTracks()[0]; if (!t) return;
+    t.enabled = !t.enabled; CALL.camOff = !t.enabled; renderCall();
+  }
+  function callStatus() {
+    if (CALL.state === "calling") return "Calling…";
+    if (CALL.state === "connecting") return "Connecting…";
+    if (CALL.state === "active") return "In call · " + fmtClock((Date.now() - (CALL.startedAt || Date.now())) / 1000);
+    return "";
+  }
+  function startCallTick() {
+    clearInterval(CALL.tickT);
+    CALL.tickT = setInterval(() => { const el = $("#callStatusText"); if (el) el.textContent = callStatus(); }, 1000);
+  }
+  const initial = n => String(n || "?").trim().slice(0, 1).toUpperCase() || "?";
+  function callControls(isVideo) {
+    return h("div", { class: "call-bar" },
+      h("div", { class: "call-who" }, h("b", {}, "@" + CALL.peer), h("span", { class: "small", id: "callStatusText" }, callStatus())),
+      h("div", { class: "call-btns" },
+        h("button", { class: "callbtn", type: "button", title: CALL.muted ? "Unmute" : "Mute", "aria-label": CALL.muted ? "Unmute" : "Mute", onclick: toggleMute }, CALL.muted ? "🔇" : "🎙️"),
+        isVideo ? h("button", { class: "callbtn", type: "button", title: CALL.camOff ? "Turn camera on" : "Turn camera off", "aria-label": CALL.camOff ? "Turn camera on" : "Turn camera off", onclick: toggleCam }, CALL.camOff ? "📷" : "🎥") : null,
+        h("button", { class: "callbtn end", type: "button", onclick: () => endCall({ notify: true }) }, "End")));
+  }
+  function renderCall() {
+    let root = $("#callRoot");
+    if (!root) { root = h("div", { class: "call-root", id: "callRoot" }); document.body.append(root); }
+    const show = CALL.state !== "idle" || !!CALL.incoming;
+    root.hidden = !show; document.body.classList.toggle("calling", show);
+    if (!show) { root.replaceChildren(); return; }
+    if (CALL.incoming) {
+      root.replaceChildren(h("div", { class: "call-card incoming" },
+        h("div", { class: "call-avatar" }, initial(CALL.peer)),
+        h("h2", {}, "Incoming " + (CALL.media === "video" ? "video" : "voice") + " call"),
+        h("p", { class: "muted" }, "@" + CALL.peer),
+        h("div", { class: "call-btns" },
+          h("button", { class: "btn ghost", type: "button", onclick: declineCall }, "Decline"),
+          h("button", { class: "btn hi", type: "button", onclick: acceptCall }, "Accept"))));
+      return;
+    }
+    const isVideo = CALL.media === "video";
+    const card = h("div", { class: "call-card " + (isVideo ? "video" : "voice") });
+    if (isVideo) {
+      const rv = h("video", { class: "call-remote", autoplay: true, playsinline: true });
+      if (CALL.remote && CALL.remote.getTracks().length) rv.srcObject = CALL.remote;
+      const lv = h("video", { class: "call-local", autoplay: true, playsinline: true, muted: true });
+      if (CALL.stream) lv.srcObject = CALL.stream;
+      const hasRemote = !!(CALL.remote && CALL.remote.getVideoTracks().length);
+      card.classList.toggle("has-remote", hasRemote);
+      card.append(rv, h("div", { class: "call-overlay" }, h("div", { class: "call-avatar" }, initial(CALL.peer)), h("b", {}, "@" + CALL.peer)), lv, callControls(true));
+    } else {
+      const ra = h("audio", { autoplay: true, playsinline: true });
+      if (CALL.remote) ra.srcObject = CALL.remote;
+      card.append(ra, h("div", { class: "call-avatar" }, initial(CALL.peer)), h("h2", {}, "@" + CALL.peer), callControls(false));
+    }
+    root.replaceChildren(card);
   }
 
   /* ---------- render ---------- */
@@ -153,10 +544,18 @@
         h("div", { class: "main-top", id: "mainTop" }),
         h("div", { class: "msgs", id: "msgs", role: "log", "aria-live": "polite" }),
         h("form", { class: "chat-compose", id: "chatForm", onsubmit: e => { e.preventDefault(); send(); } },
-          h("label", { class: "sr", for: "chatIn" }, "Message"),
-          h("textarea", { id: "chatIn", rows: "1", maxlength: "1000", placeholder: "Write a message", onkeydown: e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); } } }),
-          h("button", { class: "btn", id: "chatSend", type: "submit" }, "Send"))));
+          h("div", { class: "attach-bar", id: "attachBar", hidden: true }),
+          h("div", { class: "emoji-pop", id: "emojiPop", hidden: true }),
+          h("div", { class: "compose-row" },
+            h("div", { class: "compose-tools" },
+              h("button", { class: "iconbtn", type: "button", title: "Insert emoji", "aria-label": "Insert emoji", "data-emoji": "1", onclick: () => { C.emoji = !C.emoji; renderEmoji(); const t = $("#chatIn"); if (t) t.focus(); } }, "😊"),
+              h("button", { class: "iconbtn", type: "button", title: C.upload === false ? "Attachments are not available yet" : "Attach a file", "aria-label": "Attach a file", disabled: C.upload === false, onclick: pickFile }, "📎"),
+              h("button", { class: "iconbtn", id: "micBtn", type: "button", title: "Record a voice message", "aria-label": "Record a voice message", disabled: C.upload === false, onclick: toggleRecording }, "🎤")),
+            h("label", { class: "sr", for: "chatIn" }, "Message"),
+            h("textarea", { id: "chatIn", rows: "1", maxlength: "1000", placeholder: "Write a message", onkeydown: e => { if (e.key === "Escape" && C.emoji) { C.emoji = false; renderEmoji(); } if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); } } }),
+            h("button", { class: "btn", id: "chatSend", type: "submit" }, "Send")))));
     root.replaceChildren(shell); renderList(); renderHead(); renderMsgs(true);
+    renderAttachBar(); renderEmoji(); renderMic();
   }
   function renderList() {
     const ul = $("#roomList"); if (!ul) return;
@@ -173,8 +572,18 @@
     if (!r) { t.replaceChildren(h("span", { class: "muted" }, "Pick a chat on the left, or start a new one.")); return; }
     t.replaceChildren(...[h("button", { class: "btn ghost sm backbtn", type: "button", onclick: () => { C.cur = null; render(); } }, "‹ Chats"),
       h("div", { class: "ttl" }, h("b", {}, r.type === "dm" ? "@" + r.name : r.name), h("span", { class: "small muted", id: "chatInfo" }, r.type === "group" ? (r.code ? "Invite code " + r.code + " · " : "") + r.members + " members" : "Direct message")),
+      r.type === "dm" ? h("button", { class: "iconbtn callicon", type: "button", title: "Voice call", "aria-label": "Voice call", onclick: () => startCall("audio") }, "📞") : null,
+      r.type === "dm" ? h("button", { class: "iconbtn callicon", type: "button", title: "Video call", "aria-label": "Video call", onclick: () => startCall("video") }, "🎥") : null,
       r.type === "group" ? h("button", { class: "linkbtn", type: "button", onclick: showMembers }, "Members") : null,
       h("button", { class: "linkbtn danger", type: "button", id: "leaveBtn", onclick: leave }, "Leave")].filter(Boolean));
+  }
+  function mediaNode(m) {
+    const url = safeBlob(m.url);
+    if (m.kind === "image" && url) return h("a", { class: "media-link", href: url, target: "_blank", rel: "noopener noreferrer" }, h("img", { class: "chat-img", src: url, alt: m.name || "Photo", loading: "lazy" }));
+    if (m.kind === "video" && url) return h("video", { class: "chat-video", src: url, controls: true, preload: "metadata", playsinline: true });
+    if (m.kind === "audio" && url) return h("div", { class: "voice" }, h("audio", { src: url, controls: true, preload: "metadata" }), m.dur ? h("span", { class: "small muted" }, fmtClock(m.dur / 1000)) : null);
+    if (m.kind === "file" && url) return h("a", { class: "filecard", href: url, target: "_blank", rel: "noopener noreferrer", download: m.name || "" }, h("span", { class: "fileico", "aria-hidden": "true" }, "📄"), h("span", { class: "filemeta" }, h("b", {}, m.name || "File"), h("span", { class: "small muted" }, fmtSize(m.size))));
+    return h("div", { class: "mt" }, m.name || KIND_LABEL[m.kind] || "Attachment");
   }
   function renderMsgs(force) {
     const box = $("#msgs"); if (!box) return;
@@ -184,8 +593,14 @@
     const r = C.rooms.find(x => x.id === C.cur), group = r && r.type === "group";
     const list = [...C.msgs.values()].sort((a, b) => a.s - b.s);
     if (!list.length) { box.replaceChildren(h("div", { class: "empty" }, h("b", {}, "No messages yet"), "Say hello.")); return; }
-    box.replaceChildren(...list.map(m => { const mine = m.u === C.name;
-      return h("div", { class: "msg " + (mine ? "me" : "them") }, (group && !mine) ? h("span", { class: "who" }, "@" + m.u) : null, h("div", { class: "mt" }, m.t), h("span", { class: "stamp" }, fmtTime(m.ts))); }));
+    box.replaceChildren(...list.map(m => {
+      const mine = m.u === C.name, media = m.kind && m.kind !== "text";
+      return h("div", { class: "msg " + (mine ? "me" : "them") },
+        (group && !mine) ? h("span", { class: "who" }, "@" + m.u) : null,
+        media ? mediaNode(m) : null,
+        m.t ? h("div", { class: "mt" }, m.t) : null,
+        h("span", { class: "stamp" }, fmtTime(m.ts)));
+    }));
     if (force || near) box.scrollTop = box.scrollHeight;
   }
 
@@ -193,9 +608,18 @@
   async function init() {
     render();
     try { const r = await fetch(API); const j = r.ok ? await r.json() : null; C.ok = !!(j && j.ok); } catch (e) { C.ok = false; }
+    if (C.ok) {
+      try { const r = await fetch(UPLOAD); const j = r.ok ? await r.json() : null; C.upload = !!(j && j.ok); } catch (e) { C.upload = false; }
+    } else { C.upload = false; }
     render(); if (C.ok && C.token) { await refreshRooms(); startTimers(); }
   }
-  window.addEventListener("hashchange", () => { if (view() && C.token) { refreshRooms(); poll(); } });
-  document.addEventListener("visibilitychange", () => { if (!document.hidden && view() && C.token) { refreshRooms(); poll(); } });
+  window.addEventListener("hashchange", () => { if (view() && C.token) { refreshRooms(); poll(); pollSignals(); } });
+  document.addEventListener("visibilitychange", () => { if (!document.hidden && C.token) { if (view()) { refreshRooms(); poll(); } pollSignals(); } });
+  document.addEventListener("click", e => {
+    if (!C.emoji) return;
+    const p = $("#emojiPop"), el = e.target instanceof Element ? e.target : null;
+    if (p && el && !p.contains(el) && !el.closest("[data-emoji]")) { C.emoji = false; renderEmoji(); }
+  });
+  window.addEventListener("pagehide", () => { if (CALL.state !== "idle" || CALL.incoming) endCall({ notify: true, silent: true }); });
   init();
 })();

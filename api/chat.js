@@ -53,6 +53,25 @@ const dmId = (a, b) => "d_" + [a, b].sort().join("~");
 const otherOf = (id, me) => id.slice(2).split("~").find(x => x !== me) || me;
 const parse = s => { try { return JSON.parse(s); } catch (e) { return null; } };
 const MAX_ROOMS = 60, MAX_MEMBERS = 50, KEEP = 300;
+const KINDS = new Set(["text", "image", "video", "audio", "file"]);
+const KIND_LABEL = { image: "📷 Photo", video: "🎬 Video", audio: "🎤 Voice message", file: "📎 File" };
+const BLOB_HOST = ".public.blob.vercel-storage.com";
+const MAX_ATTACH = 8 * 1024 * 1024;
+const SIGNS = new Set(["offer", "answer", "ice", "decline", "hangup"]);
+const FILE_URL = /^\/api\/file\?id=[a-f0-9]{32}$/;
+
+function isBlob(u) {
+  try {
+    const x = new URL(String(u));
+    return x.protocol === "https:" && x.hostname.endsWith(BLOB_HOST) && x.pathname.startsWith("/chat/");
+  } catch (e) { return false; }
+}
+const isFile = u => FILE_URL.test(String(u));
+function previewOf(m) {
+  if (!m) return "";
+  if (m.kind && m.kind !== "text") return (KIND_LABEL[m.kind] || "📎 File") + (m.t ? ": " + m.t : "");
+  return String(m.t || "");
+}
 
 async function isMember(room, me) {
   if (typeof room !== "string" || !/^[dg]_[a-z0-9_~]{3,60}$/.test(room)) return false;
@@ -96,7 +115,7 @@ A.rooms = async (b, me, res) => {
       id, type: id[0] === "d" ? "dm" : "group", name: id[0] === "d" ? otherOf(id, me) : (meta.name || "Group"),
       code: id[0] === "g" && meta.owner === me ? meta.code : undefined, owner: meta.owner,
       seq: Number(out[i * 4 + 1]) || 0, members: Number(out[i * 4 + 3]) || 0,
-      last: last ? { u: last.u, t: last.t.slice(0, 80), ts: last.ts } : null
+      last: last ? { u: last.u, t: previewOf(last).slice(0, 80), ts: last.ts } : null
     });
   });
   rooms.sort((x, y) => ((y.last && y.last.ts) || 0) - ((x.last && x.last.ts) || 0));
@@ -151,11 +170,24 @@ A.members = async (b, me, res) => {
 
 A.send = async (b, me, res) => {
   if (!(await isMember(b.room, me))) return fail(res, 403, "not_member");
+  const kind = KINDS.has(b.kind) ? b.kind : "text";
   const t = String(b.text == null ? "" : b.text).replace(/\r/g, "").replace(/\n{3,}/g, "\n\n").trim().slice(0, 1000);
-  if (!t) return fail(res, 400, "empty");
+  if (kind === "text" && !t) return fail(res, 400, "empty");
+  let att = null;
+  if (kind !== "text") {
+    if (!isBlob(b.url) && !isFile(b.url)) return fail(res, 400, "bad_attachment");
+    att = {
+      url: String(b.url),
+      name: clip(b.name, 80) || (KIND_LABEL[kind] || "File"),
+      mime: clip(b.mime, 80),
+      size: Math.min(Math.max(Number(b.size) || 0, 0), MAX_ATTACH),
+      dur: Math.min(Math.max(Number(b.dur) || 0, 0), 15 * 60 * 1000)
+    };
+  }
   if (await limit("rl:msg:" + me, 30, 60)) return fail(res, 429, "rate_limited");
   const s = await r1("INCR", "room:" + b.room + ":seq");
   const msg = { s, u: me, t, ts: Date.now() };
+  if (kind !== "text") { msg.kind = kind; Object.assign(msg, att); }
   await rx([["RPUSH", "room:" + b.room + ":msgs", JSON.stringify(msg)], ["LTRIM", "room:" + b.room + ":msgs", -KEEP, -1]]);
   return res.status(200).json({ msg });
 };
@@ -166,6 +198,46 @@ A.poll = async (b, me, res) => {
   const raw = (await r1("LRANGE", "room:" + b.room + ":msgs", -80, -1)) || [];
   const msgs = raw.map(parse).filter(m => m && m.s > since - 5);
   return res.status(200).json({ msgs });
+};
+
+/* Call signalling. The browser stores short-lived WebRTC offers, answers and
+   ICE candidates in the recipient's inbox; there is no websocket server. */
+A.signal = async (b, me, res) => {
+  const room = String(b.room || "");
+  if (!/^d_[a-z0-9_~]{3,60}$/.test(room)) return fail(res, 400, "bad_call");
+  if (!(await isMember(room, me))) return fail(res, 403, "not_member");
+  const type = String(b.type || "");
+  if (!SIGNS.has(type)) return fail(res, 400, "bad_call");
+  const callId = clip(b.callId, 40);
+  if (!/^[a-z0-9]{6,40}$/i.test(callId)) return fail(res, 400, "bad_call");
+  if (await limit("rl:call:" + me, 240, 60)) return fail(res, 429, "rate_limited");
+  const media = b.media === "video" ? "video" : "audio";
+  const sig = { id: crypto.randomBytes(6).toString("hex"), room, from: me, to: otherOf(room, me), type, callId, media, ts: Date.now() };
+  if (type === "offer" || type === "answer") {
+    const sdp = String(b.sdp || "");
+    if (sdp.length < 20 || sdp.length > 40000) return fail(res, 400, "bad_call");
+    sig.sdp = sdp;
+  }
+  if (type === "ice") {
+    const c = b.candidate;
+    if (!c || typeof c !== "object") return fail(res, 400, "bad_call");
+    const cand = {
+      candidate: clip(c.candidate, 2000),
+      sdpMid: c.sdpMid == null ? "" : clip(c.sdpMid, 64),
+      sdpMLineIndex: Math.max(0, Number(c.sdpMLineIndex) || 0)
+    };
+    if (!cand.candidate) return fail(res, 400, "bad_call");
+    sig.candidate = cand;
+  }
+  await rx([["RPUSH", "user:" + sig.to + ":signals", JSON.stringify(sig)], ["LTRIM", "user:" + sig.to + ":signals", -100, -1]]);
+  return res.status(200).json({ ok: true, id: sig.id });
+};
+
+A.signals = async (b, me, res) => {
+  const raw = (await r1("LRANGE", "user:" + me + ":signals", -60, -1)) || [];
+  const cutoff = Date.now() - 120000;
+  const signals = raw.map(parse).filter(s => s && s.to === me && s.ts >= cutoff);
+  return res.status(200).json({ signals });
 };
 
 /* ---------- entry ---------- */
@@ -187,3 +259,9 @@ module.exports = async function handler(req, res) {
   try { return await A[b.action](b, me, res, ip); }
   catch (e) { return fail(res, 502, "upstream_error"); }
 };
+
+/* Reused by /api/upload and /api/file for auth, limits and fallback storage. */
+module.exports.verify = verify;
+module.exports.limit = limit;
+module.exports.r1 = r1;
+module.exports.configured = configured;
