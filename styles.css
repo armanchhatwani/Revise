@@ -158,6 +158,9 @@ label.lbl { display: block; font-size: 12px; font-weight: 600; color: var(--mute
 .bubble { max-width: 92%; padding: 10px 12px; border-radius: 14px; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 14.5px; }
 .bubble.me { align-self: flex-end; background: var(--accent); color: var(--accent-ink); border-bottom-right-radius: 4px; }
 .bubble.bot { align-self: flex-start; background: var(--soft); border-bottom-left-radius: 4px; }
+.bubble .search-wrap { margin-top: 8px; white-space: normal; }
+.bubble .search-link { color: var(--accent); font-weight: 600; text-decoration: underline; text-underline-offset: 2px; }
+.bubble .search-link:hover { color: var(--focus); }
 .composer { display: grid; gap: 8px; margin-top: 12px; }
 .composer textarea { width: 100%; min-height: 64px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); resize: vertical; }
 

@@ -307,7 +307,15 @@ function renderChat() {
     );
     return;
   }
-  box.replaceChildren(...turns.map(t => h("div", { class: "bubble " + (t.role === "user" ? "me" : "bot") }, t.content)));
+  box.replaceChildren(...turns.map(t => {
+    const kids = [t.content];
+    if (t.search) {
+      kids.push(h("div", { class: "search-wrap" },
+        h("a", { class: "search-link", href: t.search, target: "_blank", rel: "noopener noreferrer" }, "Search this question on Google ↗")
+      ));
+    }
+    return h("div", { class: "bubble " + (t.role === "user" ? "me" : "bot") }, kids);
+  }));
   box.scrollTop = box.scrollHeight;
 }
 function renderRelated(qs) {
@@ -331,9 +339,9 @@ function localAnswer(q) {
   try {
     if (!window.TUTOR) throw new Error("missing");
     const r = window.TUTOR.answer(q);
-    return { text: (r && r.text) || "I could not answer that yet. Try rephrasing it.", related: (r && r.related) || [] };
+    return { text: (r && r.text) || "I could not answer that yet. Try rephrasing it.", related: (r && r.related) || [], search: (r && r.search) || "" };
   } catch (e) {
-    return { text: "Something went wrong while answering. Reload the page and try again.", related: [] };
+    return { text: "Something went wrong while answering. Reload the page and try again.", related: [], search: "" };
   }
 }
 async function ask() {
@@ -353,7 +361,7 @@ async function ask() {
       } catch (e) {
         if (e && e.code === "cancelled") { turns.pop(); return; }
         const res = localAnswer(q);
-        bot.content = res.text; botEl.textContent = res.text;
+        bot.content = res.text; bot.search = res.search; botEl.textContent = res.text;
         renderRelated(res.related);
         const m = aiError(e);
         toast(m ? m + " Answered from the built-in tutor." : "AI unavailable. Answered from the built-in tutor.");
@@ -361,7 +369,7 @@ async function ask() {
     } else {
       await new Promise(r => setTimeout(r, 180));
       const res = localAnswer(q);
-      bot.content = res.text; botEl.textContent = res.text;
+      bot.content = res.text; bot.search = res.search; botEl.textContent = res.text;
       renderRelated(res.related);
     }
   } finally {

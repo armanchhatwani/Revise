@@ -90,6 +90,7 @@ Without these variables the Chat tab shows "Chat is not available yet"; everythi
 - **Maths with steps:** arithmetic, percentages and discounts, square roots, squares and cubes, LCM/HCF, averages, primes and factors, area, perimeter, volume, Pythagoras, simple and compound interest, profit and loss, speed and distance, unit conversion (length, mass, volume, time, data, °C/°F), linear and quadratic equations, factorials and multiplication tables.
 - **Conversation:** greetings, help, quiz guidance and study motivation.
 - **Related questions:** after an answer it suggests nearby questions, so a student can keep exploring.
+- **Google fallback:** when the built-in bank has no confident answer, the reply includes a Google search link for the exact question (the link needs an internet connection).
 
 Ask in plain English, for example:
 

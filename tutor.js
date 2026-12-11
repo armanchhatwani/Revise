@@ -774,7 +774,8 @@
       }
       return {
         text: "I do not keep a live list of Chief Ministers, because the answer changes after elections. For the current Chief Minister of a state, check the state government website or a recent newspaper.\n\nI can still explain how the government works and answer civics questions.",
-        related: ["What is the role of the Chief Minister?", "What is the role of the Prime Minister of India?", "How many states are there in India?"]
+        related: ["What is the role of the Chief Minister?", "What is the role of the Prime Minister of India?", "How many states are there in India?"],
+        search: googleSearch(q)
       };
     }
     if (/\b(what can you do|how do you work|help)\b/.test(s) && qt.length < 5) return { text: helpText(), related: ["What is photosynthesis?", "Solve 2x + 5 = 17", "What is a noun?"] };
@@ -784,6 +785,9 @@
   }
 
   /* ---------- answer ---------- */
+  function googleSearch(q) {
+    return "https://www.google.com/search?q=" + encodeURIComponent(q);
+  }
   function answer(q) {
     const text = clean(q);
     if (!text) return { text: "Type a question and I will try to answer it.", related: [] };
@@ -799,7 +803,8 @@
     if (!list.length) {
       return {
         text: "I could not find that in my built-in bank yet. Try a shorter question with the topic, for example:\n• What is photosynthesis?\n• What is the capital of Australia?\n• Solve 2x + 5 = 17",
-        related: ["What is photosynthesis?", "What is the capital of Australia?", "Solve 2x + 5 = 17"]
+        related: ["What is photosynthesis?", "What is the capital of Australia?", "Solve 2x + 5 = 17"],
+        search: googleSearch(text)
       };
     }
     const best = list[0];
@@ -819,7 +824,8 @@
     const suggestion = related.length ? "\n\nClosest questions I can answer:\n• " + related.join("\n• ") : "";
     return {
       text: "I am not sure about that exact question yet. Try rephrasing it with the topic name, or ask a related question." + suggestion,
-      related
+      related,
+      search: googleSearch(text)
     };
   }
 
