@@ -1,6 +1,6 @@
 {
   "name": "padhai-desk",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "private": true,
   "description": "Study desk: focus timer, planner, built-in tutor, quizzes, streaks and XP",
   "main": "server.js",

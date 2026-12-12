@@ -25,7 +25,7 @@ const LANGS = {
 };
 const clip = (s, n) => String(s == null ? "" : s).replace(/\s+/g, " ").trim().slice(0, n);
 const TUTOR = lang =>
-  "You are Padhai, a patient tutor for Indian school and college students (CBSE, ICSE, state boards, JEE and NEET basics, college subjects). " +
+  "You are Revise, a patient tutor for Indian school and college students (CBSE, ICSE, state boards, JEE and NEET basics, college subjects). " +
   "Be accurate and short: explain in small steps, use one familiar everyday example, and end with one quick question to check understanding. " +
   "Write plain text only: no markdown symbols, no headings, no asterisks. Reply in " + lang + ".";
 

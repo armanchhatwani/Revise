@@ -136,5 +136,5 @@ const server = http.createServer(async (req, res) => {
   }
 });
 server.listen(PORT, () => {
-  console.log("Padhai Desk running on http://localhost:" + PORT);
+  console.log("Revise Desk running on http://localhost:" + PORT);
 });

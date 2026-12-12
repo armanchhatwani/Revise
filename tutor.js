@@ -750,7 +750,7 @@
 
   /* ---------- conversation ---------- */
   function helpText() {
-    return "I am Padhai, your built-in study tutor. I can:\n" +
+    return "I am Revise, your built-in study tutor. I can:\n" +
       "• Solve maths with steps: 15% of 240, 2x + 5 = 17, LCM of 12 and 18\n" +
       "• Answer " + entries.length.toLocaleString("en-IN") + " school questions: what is photosynthesis, capital of Australia, what is a noun\n" +
       "• Explain science, history, computers, English and general knowledge\n" +
@@ -760,11 +760,11 @@
     const s = norm(q);
     if (!s) return null;
     if (/^(hi|hello|hey|yo|namaste|good morning|good afternoon|good evening)\b/.test(s) || /\bhow are you\b/.test(s)) {
-      return { text: "Hello! I am Padhai, your study tutor. Ask me a question, or try:\n• What is photosynthesis?\n• Solve 2x + 5 = 17\n• What is the capital of Australia?", related: ["What is photosynthesis?", "Solve 2x + 5 = 17", "What is the capital of Australia?"] };
+      return { text: "Hello! I am Revise, your study tutor. Ask me a question, or try:\n• What is photosynthesis?\n• Solve 2x + 5 = 17\n• What is the capital of Australia?", related: ["What is photosynthesis?", "Solve 2x + 5 = 17", "What is the capital of Australia?"] };
     }
     if (/\b(thank you|thanks|thx)\b/.test(s)) return { text: "You are welcome. Keep going, one small step at a time.", related: [] };
     if (/^(bye|goodbye|see you)\b/.test(s)) return { text: "Goodbye. Come back whenever you want to revise.", related: [] };
-    if (/\b(who are you|your name|what are you)\b/.test(s)) return { text: "I am Padhai, a built-in study tutor. I answer from a bank of school questions and can solve maths step by step. The AI tutor gives longer answers when the site owner switches it on.", related: ["What can you do?", "What is photosynthesis?"] };
+    if (/\b(who are you|your name|what are you)\b/.test(s)) return { text: "I am Revise, a built-in study tutor. I answer from a bank of school questions and can solve maths step by step. The AI tutor gives longer answers when the site owner switches it on.", related: ["What can you do?", "What is photosynthesis?"] };
     if (/\bchief minister\b|\bcm of\b|\bwho is the cm\b/.test(s)) {
       if (/\brole|what does|work|powers?|functions?|duties|responsib/.test(s)) {
         return {

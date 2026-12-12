@@ -87,7 +87,7 @@ function addXp(n) {
 }
 
 /* ---------- navigation ---------- */
-const VIEWS = ["today", "plan", "tutor", "quiz", "chat", "progress"];
+const VIEWS = ["today", "plan", "tutor", "quiz", "chat", "progress", "settings"];
 function route() {
   const v = VIEWS.includes(location.hash.slice(1)) ? location.hash.slice(1) : "today";
   VIEWS.forEach(n => { $("#v-" + n).hidden = n !== v; });
@@ -164,7 +164,7 @@ function renderTimer() {
   $("#finishBtn").hidden = !T.started; $("#resetBtn").hidden = !T.started;
   $("#subjectIn").disabled = T.started;
   $$("#durChips .chip").forEach(b => { b.disabled = T.started; b.setAttribute("aria-pressed", String(Number(b.dataset.m) * 60000 === T.dur)); });
-  document.title = T.running ? fmt(left) + " · Padhai Desk" : "Padhai Desk";
+  document.title = T.running ? fmt(left) + " · Revise Desk" : "Revise Desk";
 }
 function tick() { if (T.endAt - Date.now() <= 0) completeSession(); else renderTimer(); }
 function startPause() {
@@ -302,7 +302,7 @@ function renderChat() {
   const box = $("#chat");
   if (!turns.length) {
     box.replaceChildren(
-      h("div", { class: "bubble bot" }, "Hi! I am Padhai, your study tutor. Ask me any school question, or type a maths problem and I will solve it step by step."),
+      h("div", { class: "bubble bot" }, "Hi! I am Revise, your study tutor. Ask me any school question, or type a maths problem and I will solve it step by step."),
       h("div", { class: "bubble bot" }, "Try:\n• What is photosynthesis?\n• Solve 2x + 5 = 17\n• What is the capital of Australia?")
     );
     return;
@@ -473,14 +473,18 @@ function renderProgress() {
   $("#recent").replaceChildren(...(rec.length ? rec.map(s => h("div", { class: "sess" }, h("span", {}, s.s), h("span", { class: "muted num" }, s.m + " min · " + new Date(s.t).toLocaleDateString(undefined, { day: "numeric", month: "short" })))) :
     [h("div", { class: "empty" }, h("b", {}, "No sessions yet"), "Finish a focus session and it is listed here.")]));
   $("#badges").replaceChildren(...BADGES.map(b => h("div", { class: "badge " + (S.badges[b.id] ? "on" : "off") }, h("b", {}, b.name), h("span", { class: "small muted" }, b.desc + (S.badges[b.id] ? " · earned" : "")))));
-  $("#langSel").value = S.lang;
 }
 
-function renderAll() { renderSubjects(); renderToday(); renderTasks(); renderProgress(); renderChat(); renderQuiz(); renderTimer(); }
+function renderSettings() {
+  $("#langSel").value = S.lang;
+  $("#focusSel").value = String(S.focusMin || 25);
+}
+
+function renderAll() { renderSubjects(); renderToday(); renderTasks(); renderProgress(); renderSettings(); renderChat(); renderQuiz(); renderTimer(); }
 
 /* ---------- events ---------- */
 function init() {
-  $("#durChips").replaceChildren(...[15, 25, 45, 60].map(m => h("button", { class: "chip", type: "button", "data-m": m, onclick: () => { if (T.started) return; T.dur = T.left = m * 60000; S.focusMin = m; save(); renderTimer(); } }, m + " min")));
+  $("#durChips").replaceChildren(...[15, 25, 45, 60].map(m => h("button", { class: "chip", type: "button", "data-m": m, onclick: () => { if (T.started) return; T.dur = T.left = m * 60000; S.focusMin = m; save(); renderTimer(); renderSettings(); } }, m + " min")));
   T.dur = T.left = (S.focusMin || 25) * 60000;
   $("#subjectIn").value = S.lastSubject || "";
   $("#startBtn").addEventListener("click", startPause);
@@ -504,12 +508,18 @@ function init() {
   $("#quizTopic").addEventListener("keydown", e => { if (e.key === "Enter") makeQuiz(); });
   $("#practiceBtn").addEventListener("click", practice);
   $("#langSel").addEventListener("change", e => { S.lang = e.target.value; save(); });
+  $("#focusSel").addEventListener("change", e => {
+    const m = Number(e.target.value) || 25;
+    S.focusMin = m; save();
+    if (!T.started) { T.dur = T.left = m * 60000; renderTimer(); }
+    else toast("The new focus length applies to your next session.");
+  });
   let armed = false, armT;
   $("#wipeBtn").addEventListener("click", () => {
     const b = $("#wipeBtn");
     if (!armed) { armed = true; b.textContent = "Tap again to erase everything"; armT = setTimeout(() => { armed = false; b.textContent = "Erase all my data"; }, 4000); return; }
     clearTimeout(armT); armed = false; b.textContent = "Erase all my data";
-    resetTimer(); S = blank(); S.seeded = true; turns.length = 0; Q.items = []; save(); renderAll(); toast("All data erased.");
+    resetTimer(); S = blank(); S.seeded = true; T.dur = T.left = (S.focusMin || 25) * 60000; turns.length = 0; Q.items = []; save(); renderAll(); toast("All data erased.");
   });
   document.addEventListener("visibilitychange", () => { if (!document.hidden && T.running) tick(); });
   initBank();

@@ -1,6 +1,6 @@
 {
-  "name": "Padhai Desk",
-  "short_name": "Padhai",
+  "name": "Revise Desk",
+  "short_name": "Revise",
   "description": "Focus timer, task planner, AI tutor and quizzes for students.",
   "start_url": "./",
   "scope": "./",

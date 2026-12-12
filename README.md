@@ -1,4 +1,4 @@
-# Padhai Desk
+# Revise Desk
 
 A study desk for students: focus timer, task planner, **built-in tutor**, quizzes, streaks, XP and optional chat.
 
@@ -78,7 +78,7 @@ Chat needs Upstash Redis (free tier).
 
 1. In Vercel open **Storage → Upstash for Redis**, create a free database and connect it. On Render, create one at https://upstash.com and copy the REST URL and token.
 2. Set `UPSTASH_REDIS_REST_URL`, `UPSTASH_REDIS_REST_TOKEN` and `CHAT_SECRET` (a long random string, 32+ characters).
-3. Redeploy. The Chat tab then supports accounts, direct messages and groups with a 6-character invite code.
+3. Redeploy. The Chat tab then supports accounts, direct messages, groups with a 6-character invite code, contact search, a private chat with yourself, and editing or deleting the messages you sent.
 
 Without these variables the Chat tab shows "Chat is not available yet"; everything else keeps working.
 

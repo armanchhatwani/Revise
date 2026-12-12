@@ -69,6 +69,7 @@ function isBlob(u) {
 const isFile = u => FILE_URL.test(String(u));
 function previewOf(m) {
   if (!m) return "";
+  if (m.deleted) return "Message deleted";
   if (m.kind && m.kind !== "text") return (KIND_LABEL[m.kind] || "📎 File") + (m.t ? ": " + m.t : "");
   return String(m.t || "");
 }
@@ -76,6 +77,29 @@ function previewOf(m) {
 async function isMember(room, me) {
   if (typeof room !== "string" || !/^[dg]_[a-z0-9_~]{3,60}$/.test(room)) return false;
   return (await r1("SISMEMBER", "room:" + room + ":members", me)) === 1;
+}
+
+/* Edit/delete events let every open chat update a message without downloading
+   the whole history again. The 200-event history is enough for live clients. */
+async function addEvent(room, event) {
+  const id = await r1("INCR", "room:" + room + ":ev");
+  event.id = id;
+  await rx([["RPUSH", "room:" + room + ":events", JSON.stringify(event)], ["LTRIM", "room:" + room + ":events", -200, -1]]);
+  return id;
+}
+
+function cleanText(v) {
+  return String(v == null ? "" : v).replace(/\r/g, "").replace(/\n{3,}/g, "\n\n").trim().slice(0, 1000);
+}
+
+async function findMessage(room, s) {
+  const key = "room:" + room + ":msgs";
+  const raw = (await r1("LRANGE", key, 0, -1)) || [];
+  for (let i = 0; i < raw.length; i++) {
+    const m = parse(raw[i]);
+    if (m && m.s === s) return { key, idx: i, msg: m };
+  }
+  return null;
 }
 
 /* ---------- actions ---------- */
@@ -124,8 +148,8 @@ A.rooms = async (b, me, res) => {
 
 A.startDm = async (b, me, res) => {
   const to = clip(b.to, 20).toLowerCase();
-  if (!NAME.test(to) || to === me) return fail(res, 400, "bad_name");
-  if (!(await r1("EXISTS", "user:" + to))) return fail(res, 404, "no_user");
+  if (!NAME.test(to)) return fail(res, 400, "bad_name");
+  if (to !== me && !(await r1("EXISTS", "user:" + to))) return fail(res, 404, "no_user");
   const id = dmId(me, to);
   if ((await r1("SCARD", "user:" + me + ":rooms")) >= MAX_ROOMS && !(await r1("SISMEMBER", "user:" + me + ":rooms", id))) return fail(res, 400, "too_many_rooms");
   await rx([["SET", "room:" + id + ":meta", JSON.stringify({ id, type: "dm" }), "NX"], ["SADD", "room:" + id + ":members", me, to], ["SADD", "user:" + me + ":rooms", id], ["SADD", "user:" + to + ":rooms", id]]);
@@ -192,12 +216,51 @@ A.send = async (b, me, res) => {
   return res.status(200).json({ msg });
 };
 
+A.edit = async (b, me, res) => {
+  if (!(await isMember(b.room, me))) return fail(res, 403, "not_member");
+  const s = Math.max(0, Number(b.s) || 0);
+  if (!s) return fail(res, 400, "bad_message");
+  if (await limit("rl:edit:" + me, 60, 60)) return fail(res, 429, "rate_limited");
+  const found = await findMessage(b.room, s);
+  if (!found) return fail(res, 404, "not_found");
+  if (found.msg.u !== me) return fail(res, 403, "not_owner");
+  if (found.msg.deleted) return fail(res, 400, "deleted");
+  const t = cleanText(b.text);
+  if (!t) return fail(res, 400, "empty");
+  const msg = Object.assign({}, found.msg, { t, editedAt: Date.now() });
+  await r1("LSET", found.key, found.idx, JSON.stringify(msg));
+  await addEvent(b.room, { type: "edit", s: msg.s, msg, ts: msg.editedAt });
+  return res.status(200).json({ ok: true, msg });
+};
+
+A.delete = async (b, me, res) => {
+  if (!(await isMember(b.room, me))) return fail(res, 403, "not_member");
+  const s = Math.max(0, Number(b.s) || 0);
+  if (!s) return fail(res, 400, "bad_message");
+  if (await limit("rl:del:" + me, 30, 60)) return fail(res, 429, "rate_limited");
+  const found = await findMessage(b.room, s);
+  if (!found) return fail(res, 404, "not_found");
+  if (found.msg.u !== me) return fail(res, 403, "not_owner");
+  if (found.msg.deleted) return res.status(200).json({ ok: true, msg: found.msg });
+  const msg = { s: found.msg.s, u: found.msg.u, ts: found.msg.ts, deleted: true, deletedAt: Date.now() };
+  await r1("LSET", found.key, found.idx, JSON.stringify(msg));
+  await addEvent(b.room, { type: "delete", s: msg.s, msg, ts: msg.deletedAt });
+  return res.status(200).json({ ok: true, msg });
+};
+
 A.poll = async (b, me, res) => {
   if (!(await isMember(b.room, me))) return fail(res, 403, "not_member");
   const since = Math.max(0, Number(b.since) || 0);
+  const sinceEv = Math.max(0, Number(b.sinceEv) || 0);
+  const ev = Number(await r1("GET", "room:" + b.room + ":ev")) || 0;
+  let events = [];
+  if (sinceEv && ev > sinceEv) {
+    const rawEv = (await r1("LRANGE", "room:" + b.room + ":events", -200, -1)) || [];
+    events = rawEv.map(parse).filter(e => e && e.id > sinceEv && e.id <= ev);
+  }
   const raw = (await r1("LRANGE", "room:" + b.room + ":msgs", -80, -1)) || [];
   const msgs = raw.map(parse).filter(m => m && m.s > since - 5);
-  return res.status(200).json({ msgs });
+  return res.status(200).json({ msgs, ev, events });
 };
 
 /* Call signalling. The browser stores short-lived WebRTC offers, answers and

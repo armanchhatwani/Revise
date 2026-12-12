@@ -4,12 +4,14 @@
 (function () {
   const API = "/api/chat", UPLOAD = "/api/upload", TOKEN_KEY = "padhai-chat-v1", SEEN_KEY = "padhai-chat-seen-v1";
   const MAX_FILE = 3 * 1024 * 1024, MAX_VOICE_MS = 2 * 60 * 1000;
+  const NAME_RE = /^[a-z0-9_]{3,20}$/;
   const KIND_LABEL = { image: "📷 Photo", video: "🎬 Video", audio: "🎤 Voice message", file: "📎 File" };
   const EMOJI = "😀 😃 😄 😁 😆 😅 😂 🤣 😊 😇 🙂 🙃 😉 😌 😍 🥰 😘 😗 😙 😚 😋 😛 😜 😝 🤪 🤗 🤭 🤫 🤔 🤐 😐 😑 😶 😏 😒 🙄 😬 😮 😱 😨 😰 😥 😓 🤯 😳 🥺 😢 😭 😤 😠 😡 🤬 🤯 😴 🤤 😪 😵 🤐 🥴 🤢 🤮 🤧 😷 🤒 🤕 🤑 🤠 😈 👿 👻 💀 👽 🤖 💩 👍 👎 👌 ✌️ 🤞 🤟 🤘 👊 ✊ 👏 🙌 👐 🤲 🙏 💪 🫶 ❤️ 🧡 💛 💚 💙 💜 🖤 🤍 💔 ✨ ⭐ 🌟 🔥 💯 ✅ ❌ ⚠️ 📚 📖 ✏️ 📝 🎯 🏆 🥇 🎓 💡 🔔 ⏰ 📅 🚀 🌈 ☀️ 🌙 🍎 🍕 ☕".split(" ");
 
   const C = {
     ok: null, upload: null, token: "", name: "", rooms: [], cur: null, msgs: new Map(), seen: {},
-    mode: "signin", panel: "", busy: false, sending: false, attach: null, rec: null, emoji: false
+    mode: "signin", panel: "", busy: false, sending: false, attach: null, rec: null, emoji: false,
+    search: "", edit: null, menu: 0, menuBelow: false, delConfirm: 0, ev: {}
   };
   let pollT = null, listT = null, sigT = null;
 
@@ -29,7 +31,9 @@
     network: "You are offline. Check your connection.", signed_out: "Please sign in again.",
     file_too_large: "That file is too big. Keep it under 3 MB.", bad_file: "That file type is not supported.",
     bad_attachment: "That attachment could not be sent.", upload_not_configured: "Attachments are not set up on this site yet.",
-    upload_failed: "The upload failed. Try again.", bad_call: "The call could not connect."
+    upload_failed: "The upload failed. Try again.", bad_call: "The call could not connect.",
+    not_owner: "You can only change your own messages.", not_found: "That message is no longer there.",
+    deleted: "That message was already deleted.", bad_message: "That message could not be changed."
   };
   const say = e => toast(ERR[e && e.code] || "Something went wrong. Try again.");
 
@@ -54,11 +58,11 @@
   function setSession(j) {
     C.token = j.token; C.name = j.name;
     try { localStorage.setItem(TOKEN_KEY, JSON.stringify({ token: j.token, name: j.name })); } catch (e) {}
-    C.rooms = []; C.cur = null; C.msgs = new Map(); C.panel = "";
+    C.rooms = []; C.cur = null; C.msgs = new Map(); C.panel = ""; C.search = ""; C.edit = null; C.menu = 0; C.delConfirm = 0; C.ev = {};
     refreshRooms().then(startTimers); render();
   }
   function signOut(expired) {
-    C.token = ""; C.name = ""; C.rooms = []; C.cur = null; C.msgs = new Map(); C.panel = ""; stopTimers();
+    C.token = ""; C.name = ""; C.rooms = []; C.cur = null; C.msgs = new Map(); C.panel = ""; C.search = ""; C.edit = null; C.menu = 0; C.delConfirm = 0; C.ev = {}; stopTimers();
     try { localStorage.removeItem(TOKEN_KEY); } catch (e) {}
     if (CALL.state !== "idle" || CALL.incoming) endCall({ notify: false, silent: true });
     if (expired) toast("Please sign in again."); render(); updateDot();
@@ -76,10 +80,25 @@
     const id = C.cur; C.busy = true;
     try {
       const since = C.msgs.size ? Math.max(...C.msgs.keys()) : 0;
-      const j = await api({ action: "poll", room: id, since });
+      const j = await api({ action: "poll", room: id, since, sinceEv: C.ev[id] || 0 });
       if (id !== C.cur) return;
-      let added = false; for (const m of j.msgs || []) if (!C.msgs.has(m.s)) { C.msgs.set(m.s, m); added = true; }
-      if (added) { renderMsgs(); markSeen(); }
+      const room = C.rooms.find(x => x.id === id);
+      let changed = false, listChanged = false;
+      const apply = m => {
+        if (!m) return;
+        const old = C.msgs.get(m.s);
+        if (old && old.editedAt === m.editedAt && old.deleted === m.deleted) return;
+        C.msgs.set(m.s, m); changed = true;
+        if (room) {
+          if (m.s > room.seq) { room.seq = m.s; listChanged = true; }
+          if (room.last && room.last.ts === m.ts) { room.last = { u: m.u, t: previewOf(m).slice(0, 80), ts: m.ts }; listChanged = true; }
+        }
+      };
+      for (const m of j.msgs || []) apply(m);
+      for (const e of j.events || []) apply(e && e.msg);
+      if (j.ev != null) C.ev[id] = Number(j.ev) || 0;
+      if (changed) { renderMsgs(); markSeen(); }
+      if (listChanged) renderList();
     } catch (e) { if (e.code === "not_member") { C.cur = null; render(); refreshRooms(); } }
     finally { C.busy = false; }
   }
@@ -109,10 +128,12 @@
 
   async function openRoom(id) {
     if (id !== C.cur) { clearAttachment(); C.emoji = false; }
-    C.cur = id; C.msgs = new Map(); C.panel = ""; render();
+    C.cur = id; C.msgs = new Map(); C.panel = ""; C.search = ""; C.edit = null; C.menu = 0; C.delConfirm = 0; render();
     try {
       const j = await api({ action: "poll", room: id, since: 0 });
-      if (C.cur !== id) return; for (const m of j.msgs || []) C.msgs.set(m.s, m);
+      if (C.cur !== id) return;
+      for (const m of j.msgs || []) C.msgs.set(m.s, m);
+      C.ev[id] = Number(j.ev) || 0;
       renderMsgs(true); markSeen();
     } catch (e) { say(e); }
     const t = $("#chatIn"); if (t && matchMedia("(min-width: 900px)").matches) t.focus();
@@ -136,7 +157,7 @@
     } catch (er) { say(er); } finally { btn.disabled = false; }
   }
 
-  const previewOf = m => m && m.kind && m.kind !== "text" ? (KIND_LABEL[m.kind] || "📎 File") + (m.t ? ": " + m.t : "") : String((m && m.t) || "");
+  const previewOf = m => m && m.deleted ? "Message deleted" : m && m.kind && m.kind !== "text" ? (KIND_LABEL[m.kind] || "📎 File") + (m.t ? ": " + m.t : "") : String((m && m.t) || "");
   const fmtSize = n => { n = Number(n) || 0; return n < 1024 ? n + " B" : n < 1048576 ? (n / 1024).toFixed(n < 10240 ? 1 : 0) + " KB" : (n / 1048576).toFixed(1) + " MB"; };
   const fmtClock = s => Math.floor(s / 60) + ":" + String(Math.max(0, Math.floor(s % 60))).padStart(2, "0");
   const safeBlob = u => {
@@ -161,6 +182,19 @@
     const text = t.value.trim();
     if (C.rec) { toast("Tap ■ to stop the voice recording first."); return; }
     if (!C.cur || C.sending) return;
+    if (C.edit) {
+      if (!text) { toast("Type the new message first."); return; }
+      C.sending = true; setSending(true);
+      try {
+        const j = await api({ action: "edit", room: C.cur, s: C.edit.s, text });
+        const old = C.msgs.get(j.msg.s);
+        C.msgs.set(j.msg.s, j.msg);
+        if (old) { const r = C.rooms.find(x => x.id === C.cur); if (r && r.last && r.last.ts === old.ts) r.last = { u: j.msg.u, t: previewOf(j.msg).slice(0, 80), ts: j.msg.ts }; }
+        C.edit = null; C.menu = 0; t.value = ""; renderList(); renderMsgs(true); renderEditBar(); updateSendLabel(); toast("Message updated.");
+      } catch (er) { say(er); }
+      finally { C.sending = false; setSending(false); if (t) t.focus(); }
+      return;
+    }
     if (!text && !C.attach) { toast("Type a message or attach a file."); return; }
     C.sending = true; setSending(true);
     const att = C.attach;
@@ -180,7 +214,38 @@
     } catch (er) { say(er); }
     finally { C.sending = false; setSending(false); if (t) t.focus(); }
   }
-  function setSending(on) { const b = $("#chatSend"); if (b) { b.disabled = on; b.textContent = on ? "Sending…" : "Send"; } }
+  function setSending(on) { const b = $("#chatSend"); if (b) { b.disabled = on; b.textContent = on ? "Saving…" : C.edit ? "Save" : "Send"; } }
+  function updateSendLabel() { const b = $("#chatSend"); if (b && !C.sending) b.textContent = C.edit ? "Save" : "Send"; }
+  function renderEditBar() {
+    const bar = $("#editBar"); if (!bar) return;
+    bar.hidden = !C.edit;
+    if (!C.edit) { bar.replaceChildren(); return; }
+    bar.replaceChildren(h("span", {}, h("b", {}, "Editing message"), " · changes show for everyone"), h("button", { class: "linkbtn", type: "button", onclick: cancelEdit }, "Cancel"));
+  }
+  function beginEdit(m) {
+    if (!m || m.u !== C.name || m.deleted) return;
+    C.edit = { s: m.s, text: m.t || "", draft: m.t || "" };
+    C.menu = 0; C.delConfirm = 0; C.emoji = false; clearAttachment();
+    renderMsgs(); renderEmoji(); renderEditBar(); updateSendLabel();
+    const t = $("#chatIn");
+    if (t) { t.value = C.edit.draft; t.focus(); try { t.setSelectionRange(t.value.length, t.value.length); } catch (e) {} }
+  }
+  function cancelEdit() {
+    C.edit = null; C.menu = 0; C.delConfirm = 0;
+    const t = $("#chatIn"); if (t) t.value = "";
+    renderEditBar(); updateSendLabel(); renderMsgs();
+  }
+  async function deleteMsg(m) {
+    if (!m || m.u !== C.name) return;
+    C.menu = 0; C.delConfirm = 0;
+    try {
+      const j = await api({ action: "delete", room: C.cur, s: m.s });
+      C.msgs.set(m.s, j.msg || { s: m.s, u: m.u, ts: m.ts, deleted: true });
+      const r = C.rooms.find(x => x.id === C.cur);
+      if (r && r.last && r.last.ts === m.ts) r.last = { u: m.u, t: "Message deleted", ts: m.ts };
+      renderList(); renderMsgs(true);
+    } catch (er) { say(er); }
+  }
 
   async function leave() {
     const r = C.rooms.find(x => x.id === C.cur); if (!r) return;
@@ -192,6 +257,29 @@
       const j = await api({ action: "members", room: C.cur }); const r = C.rooms.find(x => x.id === C.cur);
       $("#chatInfo").textContent = (r && r.code ? "Invite code " + r.code + " · " : "") + "Members: " + j.members.join(", ");
     } catch (er) { say(er); }
+  }
+
+  const normName = v => String(v || "").trim().replace(/^@/, "").toLowerCase();
+  async function startContact(to) {
+    to = normName(to);
+    if (!NAME_RE.test(to)) { toast(ERR.bad_name); return; }
+    try {
+      const j = await api({ action: "startDm", to });
+      C.search = ""; await refreshRooms(); await openRoom(j.id);
+    } catch (er) { say(er); }
+  }
+  function searchHit(q) {
+    q = normName(q);
+    return C.rooms.find(r => String(r.name || "").toLowerCase() === q) || null;
+  }
+  function searchEnter(e) {
+    if (e.key === "Escape") { C.search = ""; e.target.value = ""; renderList(); return; }
+    if (e.key !== "Enter") return;
+    e.preventDefault();
+    const q = normName(C.search), hit = searchHit(q);
+    if (hit) { C.search = ""; openRoom(hit.id); return; }
+    if (NAME_RE.test(q)) startContact(q);
+    else toast(ERR.bad_name);
   }
 
   /* ---------- attachments ---------- */
@@ -213,6 +301,7 @@
     } catch (e) { return file; }
   }
   function pickFile() {
+    if (C.edit) { toast("Cancel editing first."); return; }
     if (C.upload === false) { toast(ERR.upload_not_configured); return; }
     const inp = h("input", { type: "file", accept: "image/*,video/*,audio/*,.pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt,.csv,.zip", style: "display:none" });
     inp.onchange = async () => {
@@ -256,6 +345,7 @@
   }
   function stopRecording() { if (C.rec) C.rec.stop(); }
   async function toggleRecording() {
+    if (C.edit) { toast("Cancel editing first."); return; }
     if (C.upload === false) { toast(ERR.upload_not_configured); return; }
     if (C.rec) { stopRecording(); return; }
     if (!navigator.mediaDevices || !window.MediaRecorder) { toast("Voice recording is not supported in this browser."); return; }
@@ -352,6 +442,7 @@
   async function startCall(media) {
     const r = C.rooms.find(x => x.id === C.cur);
     if (!r || r.type !== "dm") { toast("Calls work in direct messages."); return; }
+    if (r.name === C.name) { toast("Calls need another person."); return; }
     if (CALL.state !== "idle" || CALL.incoming) { toast("You are already in a call."); return; }
     if (!callSupported()) { toast("Calls are not supported in this browser."); return; }
     const isVideo = media === "video";
@@ -528,15 +619,19 @@
       root.replaceChildren(h("div", { class: "authbox" }, h("h2", {}, "Chat with classmates"), h("p", { class: "muted", style: "margin:4px 0 14px" }, "Message one person or make a study group."), f)); return;
     }
     const panel = C.panel ? h("form", { class: "panelform", onsubmit: submitPanel },
-      h("label", { class: "lbl", for: "panelIn" }, C.panel === "dm" ? "Friend's username" : C.panel === "new" ? "Group name" : "Invite code (6 characters)"),
+      h("label", { class: "lbl", for: "panelIn" }, C.panel === "dm" ? "Contact's username" : C.panel === "new" ? "Group name" : "Invite code (6 characters)"),
       h("div", { class: "row" }, h("input", { class: "in", id: "panelIn", name: "v", maxlength: C.panel === "join" ? "6" : "40", autocomplete: "off", autocapitalize: C.panel === "new" ? "sentences" : "none", required: true }),
         h("button", { class: "btn sm", type: "submit" }, C.panel === "dm" ? "Open chat" : C.panel === "new" ? "Create" : "Join"),
         h("button", { class: "btn ghost sm", type: "button", onclick: () => { C.panel = ""; render(); } }, "Cancel"))) : null;
     const shell = h("div", { class: "chat-shell" + (C.cur ? " open" : "") },
       h("aside", { class: "chat-side", "aria-label": "Your chats" },
         h("div", { class: "side-top" }, h("b", {}, "@" + C.name), h("button", { class: "linkbtn", type: "button", onclick: () => signOut(false) }, "Sign out")),
+        h("div", { class: "contact-search" },
+          h("span", { class: "sicon", "aria-hidden": "true" }),
+          h("input", { class: "in", id: "contactSearch", type: "search", placeholder: "Search contacts", value: C.search, autocomplete: "off", autocapitalize: "none", spellcheck: "false", "aria-label": "Search contacts",
+            oninput: e => { C.search = e.target.value; renderList(); }, onkeydown: searchEnter })),
         h("div", { class: "row side-actions" },
-          h("button", { class: "btn sm", type: "button", onclick: () => { C.panel = "dm"; render(); $("#panelIn").focus(); } }, "New message"),
+          h("button", { class: "btn sm", type: "button", onclick: () => { C.panel = "dm"; render(); $("#panelIn").focus(); } }, "New contact"),
           h("button", { class: "btn ghost sm", type: "button", onclick: () => { C.panel = "new"; render(); $("#panelIn").focus(); } }, "New group"),
           h("button", { class: "btn ghost sm", type: "button", onclick: () => { C.panel = "join"; render(); $("#panelIn").focus(); } }, "Join group")),
         panel, h("ul", { class: "list roomlist", id: "roomList" })),
@@ -544,6 +639,7 @@
         h("div", { class: "main-top", id: "mainTop" }),
         h("div", { class: "msgs", id: "msgs", role: "log", "aria-live": "polite" }),
         h("form", { class: "chat-compose", id: "chatForm", onsubmit: e => { e.preventDefault(); send(); } },
+          h("div", { class: "edit-bar", id: "editBar", hidden: true }),
           h("div", { class: "attach-bar", id: "attachBar", hidden: true }),
           h("div", { class: "emoji-pop", id: "emojiPop", hidden: true }),
           h("div", { class: "compose-row" },
@@ -552,28 +648,49 @@
               h("button", { class: "iconbtn", type: "button", title: C.upload === false ? "Attachments are not available yet" : "Attach a file", "aria-label": "Attach a file", disabled: C.upload === false, onclick: pickFile }, "📎"),
               h("button", { class: "iconbtn", id: "micBtn", type: "button", title: "Record a voice message", "aria-label": "Record a voice message", disabled: C.upload === false, onclick: toggleRecording }, "🎤")),
             h("label", { class: "sr", for: "chatIn" }, "Message"),
-            h("textarea", { id: "chatIn", rows: "1", maxlength: "1000", placeholder: "Write a message", onkeydown: e => { if (e.key === "Escape" && C.emoji) { C.emoji = false; renderEmoji(); } if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); } } }),
-            h("button", { class: "btn", id: "chatSend", type: "submit" }, "Send")))));
-    root.replaceChildren(shell); renderList(); renderHead(); renderMsgs(true);
-    renderAttachBar(); renderEmoji(); renderMic();
+            h("textarea", { id: "chatIn", rows: "1", maxlength: "1000", placeholder: C.edit ? "Edit your message" : "Write a message",
+              oninput: e => { if (C.edit) C.edit.draft = e.target.value; },
+              onkeydown: e => {
+                if (e.key === "Escape" && C.edit) { e.preventDefault(); cancelEdit(); return; }
+                if (e.key === "Escape" && C.emoji) { C.emoji = false; renderEmoji(); }
+                if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); }
+              } }),
+            h("button", { class: "btn", id: "chatSend", type: "submit" }, C.edit ? "Save" : "Send")))));
+    root.replaceChildren(shell);
+    if (C.edit) { const t = $("#chatIn"); if (t) t.value = C.edit.draft || ""; }
+    renderList(); renderHead(); renderMsgs(true);
+    renderEditBar(); renderAttachBar(); renderEmoji(); renderMic(); updateSendLabel();
   }
   function renderList() {
     const ul = $("#roomList"); if (!ul) return;
-    if (!C.rooms.length) { ul.replaceChildren(h("li", { class: "empty" }, h("b", {}, "No chats yet"), "Start a message with a friend's username, or join a group with an invite code.")); return; }
-    ul.replaceChildren(...C.rooms.map(r => { const n = r.id === C.cur ? 0 : unread(r);
+    const q = normName(C.search);
+    const rooms = q ? C.rooms.filter(r => String(r.name || "").toLowerCase().includes(q)) : C.rooms;
+    const exact = q && C.rooms.some(r => String(r.name || "").toLowerCase() === q);
+    const canStart = q && NAME_RE.test(q) && !exact;
+    if (!rooms.length && !canStart) {
+      const hint = q ? (NAME_RE.test(q) ? "Search a username, or tap New contact." : "Use 3–20 letters, numbers or underscores.") : "Tap New contact or search a username above.";
+      ul.replaceChildren(h("li", { class: "empty" }, h("b", {}, q ? "No contacts found" : "No chats yet"), hint));
+      return;
+    }
+    const items = rooms.map(r => { const n = r.id === C.cur ? 0 : unread(r);
       return h("li", {}, h("button", { class: "room" + (r.id === C.cur ? " on" : ""), type: "button", onclick: () => openRoom(r.id) },
         h("span", { class: "av", "aria-hidden": "true" }, r.type === "dm" ? r.name[0].toUpperCase() : "#"),
-        h("span", { class: "rt" }, h("b", {}, r.type === "dm" ? "@" + r.name : r.name), h("span", { class: "small muted rl" }, r.last ? (r.last.u === C.name ? "You: " : (r.type === "group" ? r.last.u + ": " : "")) + r.last.t : r.type === "group" ? r.members + " members" : "Say hi")),
-        n ? h("span", { class: "unread", "aria-label": n + " new" }, n > 99 ? "99+" : String(n)) : null)); }));
+        h("span", { class: "rt" }, h("b", {}, r.type === "dm" ? "@" + r.name : r.name), h("span", { class: "small muted rl" }, r.last ? (r.last.u === C.name ? "You: " : (r.type === "group" ? r.last.u + ": " : "")) + r.last.t : r.type === "group" ? r.members + " members" : r.name === C.name ? "Message yourself" : "Say hi")),
+        n ? h("span", { class: "unread", "aria-label": n + " new" }, n > 99 ? "99+" : String(n)) : null)); });
+    if (canStart) items.push(h("li", {}, h("button", { class: "room start", type: "button", onclick: () => startContact(q) },
+      h("span", { class: "av", "aria-hidden": "true" }, "+"),
+      h("span", { class: "rt" }, h("b", {}, q === C.name ? "Open your own chat" : "Start chat with @" + q), h("span", { class: "small muted rl" }, q === C.name ? "Message yourself" : "Send a message to this username")))));
+    ul.replaceChildren(...items);
   }
   function renderHead() {
     const t = $("#mainTop"); if (!t) return; const r = C.rooms.find(x => x.id === C.cur);
     $(".chat-shell") && $(".chat-shell").classList.toggle("open", !!r);
     if (!r) { t.replaceChildren(h("span", { class: "muted" }, "Pick a chat on the left, or start a new one.")); return; }
-    t.replaceChildren(...[h("button", { class: "btn ghost sm backbtn", type: "button", onclick: () => { C.cur = null; render(); } }, "‹ Chats"),
-      h("div", { class: "ttl" }, h("b", {}, r.type === "dm" ? "@" + r.name : r.name), h("span", { class: "small muted", id: "chatInfo" }, r.type === "group" ? (r.code ? "Invite code " + r.code + " · " : "") + r.members + " members" : "Direct message")),
-      r.type === "dm" ? h("button", { class: "iconbtn callicon", type: "button", title: "Voice call", "aria-label": "Voice call", onclick: () => startCall("audio") }, "📞") : null,
-      r.type === "dm" ? h("button", { class: "iconbtn callicon", type: "button", title: "Video call", "aria-label": "Video call", onclick: () => startCall("video") }, "🎥") : null,
+    const self = r.type === "dm" && r.name === C.name;
+    t.replaceChildren(...[h("button", { class: "btn ghost sm backbtn", type: "button", onclick: () => { C.cur = null; C.edit = null; C.menu = 0; render(); } }, "‹ Chats"),
+      h("div", { class: "ttl" }, h("b", {}, r.type === "dm" ? "@" + r.name : r.name), h("span", { class: "small muted", id: "chatInfo" }, r.type === "group" ? (r.code ? "Invite code " + r.code + " · " : "") + r.members + " members" : self ? "Message yourself" : "Direct message")),
+      r.type === "dm" && !self ? h("button", { class: "iconbtn callicon", type: "button", title: "Voice call", "aria-label": "Voice call", onclick: () => startCall("audio") }, "📞") : null,
+      r.type === "dm" && !self ? h("button", { class: "iconbtn callicon", type: "button", title: "Video call", "aria-label": "Video call", onclick: () => startCall("video") }, "🎥") : null,
       r.type === "group" ? h("button", { class: "linkbtn", type: "button", onclick: showMembers }, "Members") : null,
       h("button", { class: "linkbtn danger", type: "button", id: "leaveBtn", onclick: leave }, "Leave")].filter(Boolean));
   }
@@ -585,6 +702,16 @@
     if (m.kind === "file" && url) return h("a", { class: "filecard", href: url, target: "_blank", rel: "noopener noreferrer", download: m.name || "" }, h("span", { class: "fileico", "aria-hidden": "true" }, "📄"), h("span", { class: "filemeta" }, h("b", {}, m.name || "File"), h("span", { class: "small muted" }, fmtSize(m.size))));
     return h("div", { class: "mt" }, m.name || KIND_LABEL[m.kind] || "Attachment");
   }
+  function msgActionMenu(m) {
+    const del = C.delConfirm === m.s;
+    return h("div", { class: "msg-menu" + (C.menuBelow ? " below" : ""), role: "menu" },
+      del
+        ? [h("p", { class: "small", style: "margin:2px 4px 6px" }, "Delete this message?"),
+           h("button", { class: "linkbtn danger", type: "button", onclick: () => deleteMsg(m) }, "Delete"),
+           h("button", { class: "linkbtn", type: "button", onclick: () => { C.delConfirm = 0; renderMsgs(); } }, "Cancel")]
+        : [h("button", { class: "linkbtn", type: "button", onclick: () => beginEdit(m) }, (m.kind && m.kind !== "text") ? (m.t ? "Edit caption" : "Add caption") : "Edit"),
+           h("button", { class: "linkbtn danger", type: "button", onclick: () => { C.delConfirm = m.s; renderMsgs(); } }, "Delete")]);
+  }
   function renderMsgs(force) {
     const box = $("#msgs"); if (!box) return;
     const near = box.scrollHeight - box.scrollTop - box.clientHeight < 90;
@@ -594,12 +721,22 @@
     const list = [...C.msgs.values()].sort((a, b) => a.s - b.s);
     if (!list.length) { box.replaceChildren(h("div", { class: "empty" }, h("b", {}, "No messages yet"), "Say hello.")); return; }
     box.replaceChildren(...list.map(m => {
-      const mine = m.u === C.name, media = m.kind && m.kind !== "text";
-      return h("div", { class: "msg " + (mine ? "me" : "them") },
+      const mine = m.u === C.name, media = m.kind && m.kind !== "text", deleted = !!m.deleted;
+      const foot = h("div", { class: "msg-foot" },
+        m.editedAt && !deleted ? h("span", { class: "edited" }, "edited") : null,
+        h("span", { class: "stamp" }, fmtTime(m.ts)),
+        mine && !deleted ? h("button", { class: "msg-more", type: "button", "data-msg-more": "1", title: "Message actions", "aria-label": "Message actions", "aria-expanded": String(C.menu === m.s), onclick: e => {
+          e.stopPropagation();
+          if (C.menu === m.s) { C.menu = 0; renderMsgs(); return; }
+          const box = $("#msgs"), br = box ? box.getBoundingClientRect() : null, er = e.currentTarget.getBoundingClientRect();
+          C.menuBelow = !!(br && er.top - br.top < 140);
+          C.menu = m.s; C.delConfirm = 0; renderMsgs();
+        } }, "⋯") : null);
+      return h("div", { class: "msg " + (mine ? "me" : "them") + (deleted ? " deleted" : "") },
         (group && !mine) ? h("span", { class: "who" }, "@" + m.u) : null,
-        media ? mediaNode(m) : null,
-        m.t ? h("div", { class: "mt" }, m.t) : null,
-        h("span", { class: "stamp" }, fmtTime(m.ts)));
+        deleted ? h("div", { class: "mt deleted-text" }, "This message was deleted") : [media ? mediaNode(m) : null, m.t ? h("div", { class: "mt" }, m.t) : null],
+        foot,
+        C.menu === m.s && mine && !deleted ? msgActionMenu(m) : null);
     }));
     if (force || near) box.scrollTop = box.scrollHeight;
   }
@@ -616,8 +753,10 @@
   window.addEventListener("hashchange", () => { if (view() && C.token) { refreshRooms(); poll(); pollSignals(); } });
   document.addEventListener("visibilitychange", () => { if (!document.hidden && C.token) { if (view()) { refreshRooms(); poll(); } pollSignals(); } });
   document.addEventListener("click", e => {
+    const el = e.target instanceof Element ? e.target : null;
+    if (C.menu && el && !el.closest(".msg-menu") && !el.closest("[data-msg-more]")) { C.menu = 0; C.delConfirm = 0; renderMsgs(); }
     if (!C.emoji) return;
-    const p = $("#emojiPop"), el = e.target instanceof Element ? e.target : null;
+    const p = $("#emojiPop");
     if (p && el && !p.contains(el) && !el.closest("[data-emoji]")) { C.emoji = false; renderEmoji(); }
   });
   window.addEventListener("pagehide", () => { if (CALL.state !== "idle" || CALL.incoming) endCall({ notify: true, silent: true }); });
