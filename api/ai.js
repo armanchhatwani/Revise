@@ -109,6 +109,198 @@ async function quiz(b, lang, res) {
   return res.status(200).json({ data: items });
 }
 
+/* ---------- web search fallback (works without Gemini) ---------- */
+const SEARCH_UA = "ReviseDesk/1.4 (student study tutor; +https://revisedesk.vercel.app)";
+const STOP = new Set(("a an the and or but if then than that this these those is are was were be been being am do does did " +
+  "have has had of in on at to for from by with about into over after before under again further then once here there " +
+  "all any both each few more most other some such no nor not only own same so too very can will just should now who " +
+  "what when where why how which whom whose i you he she it we they me him her us them my your his its our their").split(" "));
+
+function cleanHtml(s) {
+  return String(s == null ? "" : s)
+    .replace(/<script[\s\S]*?<\/script>/gi, " ").replace(/<style[\s\S]*?<\/style>/gi, " ")
+    .replace(/<[^>]+>/g, " ")
+    .replace(/&nbsp;/gi, " ").replace(/&amp;/gi, "&").replace(/&lt;/gi, "<").replace(/&gt;/gi, ">")
+    .replace(/&quot;/gi, '"').replace(/&#39;|&apos;/gi, "'")
+    .replace(/&#(\d+);/g, (m, n) => String.fromCharCode(Number(n)))
+    .replace(/&#x([a-f0-9]+);/gi, (m, n) => String.fromCharCode(parseInt(n, 16)))
+    .replace(/\s+/g, " ").trim();
+}
+function queryTokens(q) {
+  return [...new Set(String(q).toLowerCase().replace(/[^a-z0-9\u0900-\u097f]+/g, " ").split(" ")
+    .filter(w => w.length > 2 && !STOP.has(w)))].slice(0, 10);
+}
+const stem = w => w.length > 4 ? w.replace(/(iest|est|ing|ed|ions|ion|es|s)$/, "") : w;
+const SYN = { tall: ["high", "height"], high: ["tall", "height"], big: ["large"], large: ["big"] };
+function searchScore(text, q) {
+  const s = String(text || "").toLowerCase(), toks = queryTokens(q);
+  if (!s || !toks.length) return 0;
+  let n = 0;
+  for (const t of toks) {
+    const root = stem(t), roots = [root].concat(SYN[root] || []);
+    if (roots.some(r => r && s.includes(r))) n++;
+  }
+  let score = n / toks.length + (s.includes(String(q).toLowerCase()) ? 0.4 : 0);
+  if (/^[a-z]/.test(String(text || "").trim())) score -= 0.2;
+  return score;
+}
+async function fetchText(url, ms) {
+  const ctrl = new AbortController(), t = setTimeout(() => ctrl.abort(), ms || 9000);
+  try {
+    const r = await fetch(url, { headers: { "User-Agent": SEARCH_UA, "Accept-Language": "en-IN,en;q=0.9" }, signal: ctrl.signal });
+    if (!r.ok) throw new Error("search " + r.status);
+    return await r.text();
+  } finally { clearTimeout(t); }
+}
+async function fetchJson(url, ms) {
+  return JSON.parse(await fetchText(url, ms));
+}
+function addResult(out, r) {
+  if (!r || !r.url || !/^https?:\/\//i.test(r.url)) return;
+  try {
+    const u = new URL(r.url);
+    if (!/^https?:$/.test(u.protocol)) return;
+  } catch (e) { return; }
+  if (out.some(x => x.url === r.url)) return;
+  out.push({
+    title: clip(r.title, 120) || new URL(r.url).hostname,
+    url: r.url,
+    snippet: clip(r.snippet, 420),
+    text: String(r.text || "").slice(0, 5000)
+  });
+}
+async function googleCse(q) {
+  const key = process.env.GOOGLE_CSE_KEY, cx = process.env.GOOGLE_CSE_CX;
+  if (!key || !cx) return [];
+  const j = await fetchJson("https://www.googleapis.com/customsearch/v1?key=" + encodeURIComponent(key) +
+    "&cx=" + encodeURIComponent(cx) + "&num=5&q=" + encodeURIComponent(q));
+  return (j.items || []).map(x => ({ title: x.title, url: x.link, snippet: x.snippet, text: "" })).filter(Boolean);
+}
+async function duckSearch(q) {
+  const html = await fetchText("https://html.duckduckgo.com/html/?q=" + encodeURIComponent(q), 9000);
+  if (/anomaly|bots use duckduckgo/i.test(html) && !/result__a/i.test(html)) return [];
+  const blocks = html.split(/<div class="result results_links[^"]*"/i).slice(1);
+  const out = [];
+  for (const block of blocks) {
+    const href = (block.match(/class="result__a"[^>]*href="([^"]+)"/i) || [])[1];
+    const title = cleanHtml((block.match(/class="result__a"[^>]*>([\s\S]*?)<\/a>/i) || [])[1]);
+    const snippet = cleanHtml((block.match(/class="result__snippet"[^>]*>([\s\S]*?)<\/(?:a|div)>/i) || [])[1]);
+    let url = href ? cleanHtml(href) : "";
+    if (url.startsWith("//")) url = "https:" + url;
+    try {
+      const x = new URL(url), u = x.searchParams.get("uddg");
+      if (u) url = decodeURIComponent(u);
+    } catch (e) {}
+    if (title && url) out.push({ title, url, snippet, text: "" });
+    if (out.length >= 5) break;
+  }
+  return out;
+}
+async function ddgInstant(q) {
+  const j = await fetchJson("https://api.duckduckgo.com/?q=" + encodeURIComponent(q) + "&format=json&no_html=1&skip_disambig=1", 9000);
+  const text = cleanHtml(j.AbstractText || j.Answer || "");
+  if (!text) return [];
+  const url = /^https?:\/\//i.test(String(j.AbstractURL || "")) ? String(j.AbstractURL) :
+    "https://duckduckgo.com/?q=" + encodeURIComponent(q);
+  return [{ title: cleanHtml(j.Heading || "DuckDuckGo"), url, snippet: text, text }];
+}
+function wikiQuery(q) {
+  return String(q || "").replace(/[?!.]+$/, "")
+    .replace(/^(what|who|where|when|why|how)\s+(is|are|was|were|does|do|did|can|could|should|would|has|have|had)\s+/i, "")
+    .replace(/^(the|a|an)\s+/i, "").trim();
+}
+function cleanWiki(text) {
+  return String(text || "")
+    .replace(/={2,}[^=\n]+={2,}/g, " ")
+    .replace(/\[\d+\]|\[citation needed\]|\[note \d+\]/gi, " ")
+    .replace(/\s+/g, " ").trim();
+}
+async function wikiSearch(q) {
+  const api = "https://en.wikipedia.org/w/api.php", sq = wikiQuery(q);
+  if (!sq) return [];
+  const search = await fetchJson(api + "?action=query&list=search&format=json&utf8=1&srlimit=6&srsearch=" + encodeURIComponent(sq), 9000);
+  const hits = ((search.query && search.query.search) || []).filter(x => x && x.title).slice(0, 5);
+  if (!hits.length) return [];
+  const exts = await Promise.allSettled(hits.map(h => fetchJson(api +
+    "?action=query&prop=extracts&explaintext=1&exchars=2800&redirects=1&format=json&utf8=1&titles=" +
+    encodeURIComponent(h.title), 9000)));
+  const texts = hits.map((h, i) => {
+    if (exts[i].status !== "fulfilled") return "";
+    const pages = ((exts[i].value.query && exts[i].value.query.pages) || {});
+    for (const p of Object.values(pages)) if (p && p.title) return cleanWiki(p.extract || "");
+    return "";
+  });
+  return hits.map((h, i) => ({
+    title: h.title,
+    url: "https://en.wikipedia.org/wiki/" + encodeURIComponent(h.title.replace(/ /g, "_")),
+    snippet: cleanHtml(h.snippet || ""),
+    text: texts[i]
+  }));
+}
+function sentences(text) {
+  return cleanWiki(text).split(/(?<=[.!?])\s+(?=[A-Z0-9\u0900-\u097f])/).map(s => s.trim())
+    .filter(s => s.length > 30 && s.length < 900 && !/^\W/.test(s) && !/\|/.test(s) && !/={2}/.test(s) &&
+      !/^(From Wikipedia|Jump to|Retrieved|See also|References|External links)\b/i.test(s));
+}
+function sentenceScore(s, q, i, hasText) {
+  let score = searchScore(cleanBody(s), q) + (hasText ? 0.1 : 0) + (s.length < 420 ? 0.05 : 0);
+  if (i < 4) score += (4 - i) * 0.055;                       /* lead paragraphs usually define the topic */
+  if (/^(This is an? (incomplete )?list|These are|The following|This (article|page))\b/i.test(s)) score -= 0.22;
+  if (/\b(is|was|are|were|became)\b/.test(s) && /[a-z]\s+[A-Z][a-z]/.test(s)) score += 0.06;
+  if (/^\s*who\b/i.test(q) && /(?:^|[^A-Za-z])[A-Z][a-z]+(?:\s+[A-Z][a-z]+)+/.test(s)) score += 0.2;
+  if (/^\s*who\b/i.test(q) && /\b(current|incumbent|serving as|is the \d)/i.test(s)) score += 0.12;
+  if (i > 6) score -= Math.min(0.3, ((i - 6) / 8) * 0.3);
+  return score;
+}
+function cleanBody(s) { return cleanWiki(s).replace(/\s+/g, " ").trim(); }
+function bestAnswer(q, results) {
+  let pick = null;
+  for (const r of results) {
+    const candidates = r.text ? sentences(r.text) : (r.snippet ? [cleanBody(r.snippet)] : []);
+    let top = -1, topScore = 0;
+    for (let i = 0; i < candidates.length; i++) {
+      const s = cleanBody(candidates[i]);
+      if (!s || s.length < 30) continue;
+      const sc = sentenceScore(s, q, i, !!r.text);
+      if (sc > topScore) { topScore = sc; top = i; }
+    }
+    if (top < 0) continue;
+    const titleMatch = searchScore(r.title, q);
+    const total = topScore + titleMatch * 0.15 + (r.text ? 0.05 : 0);
+    if (total > (pick ? pick.total : 0)) pick = { r, top, topScore, total, candidates };
+  }
+  if (!pick || pick.topScore < 0.4) return null;
+  const out = [];
+  const lead = cleanBody(pick.candidates[0] || "");
+  const chosen = cleanBody(pick.candidates[pick.top] || "");
+  if (lead && lead !== chosen && lead.length < 260 && searchScore(lead, q) >= 0.34) out.push(lead);
+  if (chosen) out.push(chosen);
+  if (out.join(" ").length < 340) {
+    const next = cleanBody(pick.candidates[pick.top + 1] || "");
+    if (next && next !== chosen && out.join(" ").length + next.length < 560) out.push(next);
+  }
+  return { text: out.join(" "), title: pick.r.title, url: pick.r.url, result: pick.r };
+}
+async function webSearch(b, lang, res) {
+  const q = clip(b.q, 240);
+  if (q.length < 2) return res.status(400).json({ error: "bad_request" });
+  const found = await Promise.allSettled([googleCse(q), wikiSearch(q), ddgInstant(q), duckSearch(q)]);
+  const results = [];
+  for (const r of found) if (r.status === "fulfilled") for (const x of r.value || []) addResult(results, x);
+  const best = bestAnswer(q, results);
+  const answer = best ? best.text :
+    "I searched the web but could not find a clear, short answer. Try asking with the topic name, or open the Google results below.";
+  const ordered = best ? [best.result].concat(results.filter(r => r.url !== best.url)) : results;
+  return res.status(200).json({
+    data: {
+      answer: clip(answer, 700),
+      results: ordered.slice(0, 4).map(r => ({ title: r.title, url: r.url })),
+      google: "https://www.google.com/search?q=" + encodeURIComponent(q),
+      lang
+    }
+  });
+}
+
 module.exports = async function handler(req, res) {
   res.setHeader("Cache-Control", "no-store");
   if (req.method === "GET") {
@@ -116,7 +308,6 @@ module.exports = async function handler(req, res) {
     return res.status(200).json({ ok: true });
   }
   if (req.method !== "POST") { res.setHeader("Allow", "GET, POST"); return res.status(405).json({ error: "bad_request" }); }
-  if (!KEY) return res.status(503).json({ error: "not_configured" });
   const ip = String(req.headers["x-forwarded-for"] || "").split(",")[0].trim() || (req.socket && req.socket.remoteAddress) || "unknown";
   if (limited(ip)) return res.status(429).json({ error: "rate_limited" });
   let b = req.body;
@@ -124,6 +315,8 @@ module.exports = async function handler(req, res) {
   if (!b || typeof b !== "object") return res.status(400).json({ error: "bad_request" });
   const lang = LANGS[b.lang] || LANGS.English;
   try {
+    if (b.task === "search") return await webSearch(b, lang, res);
+    if (!KEY) return res.status(503).json({ error: "not_configured" });
     if (b.task === "tutor") return await tutor(b, lang, res);
     if (b.task === "split") return await split(b, lang, res);
     if (b.task === "quiz") return await quiz(b, lang, res);

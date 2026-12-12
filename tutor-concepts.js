@@ -336,6 +336,7 @@
     ["Which is the largest continent?", "Asia is the largest continent by area and population.", "geography world"],
     ["Which is the longest river in the world?", "The Nile is usually listed as the longest river in the world, about 6,650 km long. The Amazon is the largest by volume.", "geography world"],
     ["Which is the largest river by volume?", "The Amazon carries more water than any other river in the world.", "geography world"],
+    ["Which is the tallest mountain in Africa?", "Mount Kilimanjaro, in Tanzania, is the tallest mountain in Africa, about 5,895 metres high. It is a dormant volcano.", "geography africa world"],
     ["Which is the highest mountain peak?", "Mount Everest is the highest mountain above sea level, about 8,849 metres high.", "geography world"],
     ["Which is the largest desert in the world?", "Antarctica is the largest desert in the world. It is a cold desert because it gets very little precipitation. The Sahara is the largest hot desert.", "geography world desert"],
     ["Which is the largest hot desert?", "The Sahara is the largest hot desert in the world. Antarctica is the largest cold desert.", "geography world"],

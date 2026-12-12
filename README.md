@@ -1,8 +1,8 @@
 # Revise Desk
 
-A study desk for students: focus timer, task planner, **built-in tutor**, quizzes, streaks, XP and optional chat.
+A study desk for students: focus timer, task planner, **built-in tutor**, quizzes, streaks, XP and optional chat with profiles and calls.
 
-The Tutor tab works the moment the page opens. It answers from a built-in bank of **12,000+ school questions** and solves maths step by step — no API key, no database and no setup. Gemini AI is an optional upgrade for longer, open-ended answers.
+The Tutor tab works the moment the page opens. It answers from a built-in bank of **12,000+ school questions** and solves maths step by step — no API key, no database and no setup. When it is unsure it searches the web for an answer with sources. Gemini AI is an optional upgrade for longer, open-ended answers.
 
 ## Quick start
 
@@ -72,21 +72,25 @@ Firebase Hosting can serve the app, and the built-in tutor works fully. The `api
 
 Add `GEMINI_API_KEY` to your host's environment variables. The key stays on the server; the browser never sees it. When the key is missing or the API is down, the tutor quietly falls back to the built-in bank. Change the model with `GEMINI_MODEL` (default `gemini-2.5-flash`).
 
+When the built-in tutor is unsure, it automatically searches the web and shows a short answer with source links. This works without any key: it uses Wikipedia first, then DuckDuckGo. For Google results, create a [Programmable Search engine](https://programmablesearchengine.google.com), enable the Custom Search API in Google Cloud, and set `GOOGLE_CSE_KEY` and `GOOGLE_CSE_CX`. Google does not allow scraping its normal results page without an API, so these two variables are optional. The search route shares the usual per-IP rate limit and only contacts fixed search providers.
+
 ## Optional: turn on chat
 
 Chat needs Upstash Redis (free tier).
 
 1. In Vercel open **Storage → Upstash for Redis**, create a free database and connect it. On Render, create one at https://upstash.com and copy the REST URL and token.
 2. Set `UPSTASH_REDIS_REST_URL`, `UPSTASH_REDIS_REST_TOKEN` and `CHAT_SECRET` (a long random string, 32+ characters).
-3. Redeploy. The Chat tab then supports accounts, direct messages, groups with a 6-character invite code, contact search, a private chat with yourself, and editing or deleting the messages you sent.
+3. Redeploy. The Chat tab then supports accounts, direct messages, groups with a 6-character invite code, contact search, a private chat with yourself, editing or deleting the messages you sent, and an editable chat profile (photo, display name and short bio).
 
 Without these variables the Chat tab shows "Chat is not available yet"; everything else keeps working.
 
 ### Optional: chat media and calls
 
-**Attachments (images, voice notes, short videos and files):** these work as soon as chat is set up, with no extra service. Small files fall back to the Upstash Redis database and are served by `/api/file` for 30 days. For larger files or a permanent CDN, create a free **public** Blob store in Vercel under **Storage → Blob** and connect it to the project: Vercel adds `BLOB_READ_WRITE_TOKEN` automatically and new uploads go to Blob instead. Redeploy after connecting it. Files are limited to **3 MB** so they fit inside Vercel's function request limit — that is enough for photos, a 2-minute voice note or a short video clip. Large images are compressed in the browser before upload. Calls do not need Blob.
+**Attachments (images, voice notes, short videos and files):** these work as soon as chat is set up, with no extra service. Small files fall back to the Upstash Redis database and are served by `/api/file` for 30 days (profile photos are kept for 180 days). For larger files or a permanent CDN, create a free **public** Blob store in Vercel under **Storage → Blob** and connect it to the project: Vercel adds `BLOB_READ_WRITE_TOKEN` automatically and new uploads go to Blob instead. Redeploy after connecting it. Files are limited to **3 MB** so they fit inside Vercel's function request limit — that is enough for photos, a 2-minute voice note or a short video clip. Large images are compressed in the browser before upload, and profile photos are cropped to a square. Calls do not need Blob.
 
 **Voice and video calls:** these are 1-to-1 WebRTC calls available from a direct message. The two browsers exchange offers, answers and ICE candidates through the existing Redis-backed chat API; audio and video go directly between the browsers, not through the server. Calls ring only while both people have the app open on the Chat tab. No account or extra service is needed. A STUN server is used, but there is no TURN relay, so calls can fail on very strict school or mobile networks. Group calls are not supported.
+
+**Incoming call bell:** choose Classic, Chime, Marimba, Digital, Soft or Silent in Settings. The choice is saved in this browser, applies to voice and video calls, and can be previewed with **Play bell**. Keep the tab open to receive calls.
 
 The site's security headers allow camera and microphone for the app itself (`camera=(self), microphone=(self)`); photos, voice notes and videos are allowed from the same site and from the Blob CDN.
 
@@ -118,8 +122,8 @@ What is a noun?
 | `tutor.js` | Built-in tutor engine: search, ranking, maths solver, fallbacks |
 | `tutor-kb.js`, `tutor-concepts.js` | The question-and-answer bank |
 | `bank.js`, `facts1.js`, `facts2.js`, `facts3.js` | Quiz question bank (shared with the tutor) |
-| `api/ai.js` | Optional Gemini proxy: tutor, task splitting, quiz writing. Server-side key, input limits, per-IP rate limit |
-| `api/chat.js`, `chat.js` | Optional chat: accounts, direct messages, groups, media messages and WebRTC call signalling |
+| `api/ai.js` | Optional Gemini proxy (tutor, task splitting, quiz writing) and keyless web search for unsure answers. Server-side key, input limits, per-IP rate limit |
+| `api/chat.js`, `chat.js` | Optional chat: accounts, profiles and avatars, direct messages, groups, media messages, ringtones and WebRTC call signalling |
 | `api/upload.js`, `api/file.js` | Authenticated attachment uploads, plus the Redis fallback that serves small files |
 | `server.js` | Zero-dependency Node server used by Render; serves the site and the API routes |
 | `render.yaml` | Render Blueprint |

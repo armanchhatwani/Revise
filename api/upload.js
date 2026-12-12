@@ -82,7 +82,7 @@ module.exports = async function handler(req, res) {
     try {
       const id = crypto.randomBytes(16).toString("hex");
       const rec = JSON.stringify({ name, type, size: buf.length, data: buf.toString("base64"), ts: Date.now() });
-      await CHAT.r1("SET", "file:" + id, rec, "EX", FILE_TTL);
+      await CHAT.r1("SET", "file:" + id, rec, "EX", b.persist === true ? 180 * 86400 : FILE_TTL);
       return res.status(200).json({ url: "/api/file?id=" + id, name, size: buf.length, type });
     } catch (e) {
       return fail(res, 502, "upload_failed");

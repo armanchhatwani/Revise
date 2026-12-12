@@ -67,6 +67,16 @@ function isBlob(u) {
   } catch (e) { return false; }
 }
 const isFile = u => FILE_URL.test(String(u));
+const safeAvatar = u => isBlob(u) || isFile(u) ? String(u) : "";
+function publicProfile(u) {
+  if (!u || typeof u !== "object") return null;
+  return {
+    name: u.name,
+    display: clip(u.display, 40) || u.name,
+    bio: clip(u.bio, 160),
+    avatar: safeAvatar(u.avatar)
+  };
+}
 function previewOf(m) {
   if (!m) return "";
   if (m.deleted) return "Message deleted";
@@ -111,9 +121,10 @@ A.register = async (b, me, res, ip) => {
   if (pw.length < 6 || pw.length > 100) return fail(res, 400, "bad_password");
   if (await limit("rl:reg:" + ip, 10, 3600)) return fail(res, 429, "rate_limited");
   const salt = crypto.randomBytes(16).toString("hex");
-  const rec = JSON.stringify({ name, salt, hash: await hashPw(pw, salt), ts: Date.now() });
+  const user = { name, display: name, bio: "", avatar: "", salt, hash: await hashPw(pw, salt), ts: Date.now() };
+  const rec = JSON.stringify(user);
   if ((await r1("SET", "user:" + name, rec, "NX")) !== "OK") return fail(res, 409, "name_taken");
-  return res.status(200).json({ token: sign(name), name });
+  return res.status(200).json({ token: sign(name), name, profile: publicProfile(user) });
 };
 
 A.login = async (b, me, res, ip) => {
@@ -124,24 +135,57 @@ A.login = async (b, me, res, ip) => {
   if (!u) return fail(res, 401, "bad_login");
   const a = Buffer.from(await hashPw(pw, u.salt)), c = Buffer.from(u.hash);
   if (a.length !== c.length || !crypto.timingSafeEqual(a, c)) return fail(res, 401, "bad_login");
-  return res.status(200).json({ token: sign(name), name });
+  return res.status(200).json({ token: sign(name), name, profile: publicProfile(u) });
+};
+
+A.me = async (b, me, res) => {
+  const u = parse(await r1("GET", "user:" + me));
+  if (!u) return fail(res, 404, "no_user");
+  return res.status(200).json({ profile: publicProfile(u) });
+};
+
+A.profile = async (b, me, res) => {
+  const name = b.name ? clip(b.name, 20).toLowerCase() : me;
+  if (!NAME.test(name)) return fail(res, 400, "bad_name");
+  const u = parse(await r1("GET", "user:" + name));
+  if (!u) return fail(res, 404, "no_user");
+  return res.status(200).json({ profile: publicProfile(u) });
+};
+
+A.saveProfile = async (b, me, res) => {
+  if (await limit("rl:profile:" + me, 20, 3600)) return fail(res, 429, "rate_limited");
+  const u = parse(await r1("GET", "user:" + me));
+  if (!u) return fail(res, 404, "no_user");
+  const display = clip(b.display, 40);
+  const bio = clip(b.bio, 160);
+  const avatar = b.avatar == null || b.avatar === "" ? "" : safeAvatar(b.avatar);
+  if (b.avatar && !avatar) return fail(res, 400, "bad_avatar");
+  const next = Object.assign({}, u, { display, bio, avatar, updatedAt: Date.now() });
+  await r1("SET", "user:" + me, JSON.stringify(next));
+  return res.status(200).json({ profile: publicProfile(next) });
 };
 
 A.rooms = async (b, me, res) => {
   const ids = (await r1("SMEMBERS", "user:" + me + ":rooms")) || [];
   if (!ids.length) return res.status(200).json({ rooms: [] });
   const cmds = [];
-  for (const id of ids) cmds.push(["GET", "room:" + id + ":meta"], ["GET", "room:" + id + ":seq"], ["LRANGE", "room:" + id + ":msgs", -1, -1], ["SCARD", "room:" + id + ":members"]);
+  for (const id of ids) {
+    cmds.push(["GET", "room:" + id + ":meta"], ["GET", "room:" + id + ":seq"], ["LRANGE", "room:" + id + ":msgs", -1, -1], ["SCARD", "room:" + id + ":members"]);
+    if (id[0] === "d") cmds.push(["GET", "user:" + otherOf(id, me)]);
+  }
   const out = await rx(cmds), rooms = [];
-  ids.forEach((id, i) => {
-    const meta = parse(out[i * 4]) || {}, last = parse((out[i * 4 + 2] || [])[0]);
+  let at = 0;
+  for (const id of ids) {
+    const meta = parse(out[at++]) || {}, seq = Number(out[at++]) || 0, last = parse((out[at++] || [])[0]), members = Number(out[at++]) || 0;
+    const peer = id[0] === "d" ? publicProfile(parse(out[at++])) : null;
     rooms.push({
       id, type: id[0] === "d" ? "dm" : "group", name: id[0] === "d" ? otherOf(id, me) : (meta.name || "Group"),
+      display: peer ? peer.display : undefined, avatar: peer ? peer.avatar : "", bio: peer ? peer.bio : "",
       code: id[0] === "g" && meta.owner === me ? meta.code : undefined, owner: meta.owner,
-      seq: Number(out[i * 4 + 1]) || 0, members: Number(out[i * 4 + 3]) || 0,
+      seq, members,
       last: last ? { u: last.u, t: previewOf(last).slice(0, 80), ts: last.ts } : null
     });
-  });
+  }
   rooms.sort((x, y) => ((y.last && y.last.ts) || 0) - ((x.last && x.last.ts) || 0));
   return res.status(200).json({ rooms });
 };

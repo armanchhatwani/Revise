@@ -9,14 +9,16 @@
   const EMOJI = "😀 😃 😄 😁 😆 😅 😂 🤣 😊 😇 🙂 🙃 😉 😌 😍 🥰 😘 😗 😙 😚 😋 😛 😜 😝 🤪 🤗 🤭 🤫 🤔 🤐 😐 😑 😶 😏 😒 🙄 😬 😮 😱 😨 😰 😥 😓 🤯 😳 🥺 😢 😭 😤 😠 😡 🤬 🤯 😴 🤤 😪 😵 🤐 🥴 🤢 🤮 🤧 😷 🤒 🤕 🤑 🤠 😈 👿 👻 💀 👽 🤖 💩 👍 👎 👌 ✌️ 🤞 🤟 🤘 👊 ✊ 👏 🙌 👐 🤲 🙏 💪 🫶 ❤️ 🧡 💛 💚 💙 💜 🖤 🤍 💔 ✨ ⭐ 🌟 🔥 💯 ✅ ❌ ⚠️ 📚 📖 ✏️ 📝 🎯 🏆 🥇 🎓 💡 🔔 ⏰ 📅 🚀 🌈 ☀️ 🌙 🍎 🍕 ☕".split(" ");
 
   const C = {
-    ok: null, upload: null, token: "", name: "", rooms: [], cur: null, msgs: new Map(), seen: {},
+    ok: null, upload: null, token: "", name: "", profile: { name: "", display: "", bio: "", avatar: "" },
+    rooms: [], cur: null, msgs: new Map(), seen: {},
     mode: "signin", panel: "", busy: false, sending: false, attach: null, rec: null, emoji: false,
-    search: "", edit: null, menu: 0, menuBelow: false, delConfirm: 0, ev: {}
+    search: "", edit: null, menu: 0, menuBelow: false, delConfirm: 0, ev: {},
+    profileOpen: false, pending: null, avatarBusy: false
   };
   let pollT = null, listT = null, sigT = null;
 
   const CALL = {
-    pc: null, stream: null, remote: null, room: "", peer: "", callId: "", media: "audio", role: "",
+    pc: null, stream: null, remote: null, room: "", peer: "", peerAvatar: "", callId: "", media: "audio", role: "",
     state: "idle", incoming: null, pendingIce: [], seen: new Set(), ringT: null, tickT: null, startedAt: 0,
     muted: false, camOff: false
   };
@@ -33,11 +35,13 @@
     bad_attachment: "That attachment could not be sent.", upload_not_configured: "Attachments are not set up on this site yet.",
     upload_failed: "The upload failed. Try again.", bad_call: "The call could not connect.",
     not_owner: "You can only change your own messages.", not_found: "That message is no longer there.",
-    deleted: "That message was already deleted.", bad_message: "That message could not be changed."
+    deleted: "That message was already deleted.", bad_message: "That message could not be changed.",
+    bad_avatar: "That profile photo could not be saved. Try a smaller image."
   };
   const say = e => toast(ERR[e && e.code] || "Something went wrong. Try again.");
 
   try { const t = JSON.parse(localStorage.getItem(TOKEN_KEY) || "null"); if (t && t.token) { C.token = t.token; C.name = t.name; } } catch (e) {}
+  C.profile = { name: C.name, display: C.name, bio: "", avatar: "" };
   try { C.seen = JSON.parse(localStorage.getItem(SEEN_KEY) || "{}") || {}; } catch (e) {}
   const saveSeen = () => { try { localStorage.setItem(SEEN_KEY, JSON.stringify(C.seen)); } catch (e) {} };
 
@@ -57,12 +61,13 @@
   /* ---------- session ---------- */
   function setSession(j) {
     C.token = j.token; C.name = j.name;
+    C.profile = j.profile || { name: j.name, display: j.name, bio: "", avatar: "" };
     try { localStorage.setItem(TOKEN_KEY, JSON.stringify({ token: j.token, name: j.name })); } catch (e) {}
-    C.rooms = []; C.cur = null; C.msgs = new Map(); C.panel = ""; C.search = ""; C.edit = null; C.menu = 0; C.delConfirm = 0; C.ev = {};
-    refreshRooms().then(startTimers); render();
+    C.rooms = []; C.cur = null; C.msgs = new Map(); C.panel = ""; C.search = ""; C.edit = null; C.menu = 0; C.delConfirm = 0; C.ev = {}; C.profileOpen = false; C.pending = null;
+    refreshRooms().then(startTimers); refreshProfile(); render();
   }
   function signOut(expired) {
-    C.token = ""; C.name = ""; C.rooms = []; C.cur = null; C.msgs = new Map(); C.panel = ""; C.search = ""; C.edit = null; C.menu = 0; C.delConfirm = 0; C.ev = {}; stopTimers();
+    C.token = ""; C.name = ""; C.profile = { name: "", display: "", bio: "", avatar: "" }; C.rooms = []; C.cur = null; C.msgs = new Map(); C.panel = ""; C.search = ""; C.edit = null; C.menu = 0; C.delConfirm = 0; C.ev = {}; C.profileOpen = false; C.pending = null; stopTimers();
     try { localStorage.removeItem(TOKEN_KEY); } catch (e) {}
     if (CALL.state !== "idle" || CALL.incoming) endCall({ notify: false, silent: true });
     if (expired) toast("Please sign in again."); render(); updateDot();
@@ -74,6 +79,11 @@
     try { C.rooms = (await api({ action: "rooms" })).rooms || []; } catch (e) { return; }
     if (C.cur && !C.rooms.some(r => r.id === C.cur)) C.cur = null;
     updateDot(); if (view()) renderList(); renderHead();
+  }
+  async function refreshProfile() {
+    if (!C.token) return;
+    try { const j = await api({ action: "me" }); if (j.profile) C.profile = j.profile; } catch (e) { return; }
+    if (view()) render();
   }
   async function poll() {
     if (!C.token || !C.cur || C.busy) return;
@@ -119,7 +129,7 @@
     const list = () => { if (!document.hidden) refreshRooms(); listT = setTimeout(list, view() ? 8000 : 20000); };
     const sig = async () => {
       const busy = CALL.state !== "idle" || !!CALL.incoming;
-      if ((view() || busy) && !document.hidden) await pollSignals();
+      if (!document.hidden) await pollSignals();
       sigT = setTimeout(sig, busy ? 1200 : 2500);
     };
     pollT = setTimeout(loop, 3000); listT = setTimeout(list, 8000); sigT = setTimeout(sig, 1200);
@@ -167,6 +177,12 @@
       return x.protocol === "https:" && x.hostname.endsWith(".public.blob.vercel-storage.com") && x.pathname.startsWith("/chat/") ? x.href : "";
     } catch (e) { return ""; }
   };
+  function avatar(url, name, cls) {
+    const safe = safeBlob(url);
+    return h("span", { class: "av" + (cls ? " " + cls : ""), "aria-hidden": "true" },
+      safe ? h("img", { src: safe, alt: "" }) : initial(name));
+  }
+  const labelOf = r => r && r.type === "dm" ? (r.display && r.display !== r.name ? r.display : "@" + r.name) : (r && r.name) || "Chat";
 
   function file64(file) {
     return new Promise((resolve, reject) => {
@@ -270,7 +286,8 @@
   }
   function searchHit(q) {
     q = normName(q);
-    return C.rooms.find(r => String(r.name || "").toLowerCase() === q) || null;
+    return C.rooms.find(r => String(r.name || "").toLowerCase() === q ||
+      (r.type === "dm" && String(r.display || "").toLowerCase() === q)) || null;
   }
   function searchEnter(e) {
     if (e.key === "Escape") { C.search = ""; e.target.value = ""; renderList(); return; }
@@ -394,6 +411,90 @@
     C.emoji = false; renderEmoji();
   }
 
+  /* ---------- profile ---------- */
+  async function squareAvatar(file) {
+    if (!/^image\/(jpeg|png|webp|gif)$/.test(file.type)) throw { code: "bad_file" };
+    const url = URL.createObjectURL(file);
+    try {
+      const img = await new Promise((resolve, reject) => { const i = new Image(); i.onload = () => resolve(i); i.onerror = reject; i.src = url; });
+      const side = Math.min(img.naturalWidth, img.naturalHeight);
+      if (!side) throw new Error("empty");
+      const c = document.createElement("canvas");
+      c.width = 320; c.height = 320;
+      const ctx = c.getContext("2d");
+      ctx.fillStyle = "#fff"; ctx.fillRect(0, 0, 320, 320);
+      ctx.drawImage(img, (img.naturalWidth - side) / 2, (img.naturalHeight - side) / 2, side, side, 0, 0, 320, 320);
+      const blob = await new Promise(r => c.toBlob(r, "image/jpeg", 0.84));
+      if (!blob) throw new Error("empty");
+      return new File([blob], "avatar.jpg", { type: "image/jpeg" });
+    } catch (e) {
+      throw { code: "bad_file" };
+    } finally {
+      URL.revokeObjectURL(url);
+    }
+  }
+  async function avatarPicked(input) {
+    const file = input.files && input.files[0]; input.value = "";
+    if (!file) return;
+    if (!/^image\//.test(file.type)) { toast("Choose a JPG, PNG or WebP photo."); return; }
+    C.avatarBusy = true; render();
+    try {
+      const small = await squareAvatar(file);
+      const up = await upload({ name: small.name, type: small.type, size: small.size, data: await file64(small), persist: true });
+      if (!C.pending) return;
+      C.pending.avatar = up.url;
+      toast("Photo uploaded. Tap Save profile.");
+    } catch (er) { say(er); }
+    finally { C.avatarBusy = false; render(); }
+  }
+  function openProfile() {
+    if (!C.token) { toast("Sign in to chat first."); return; }
+    C.pending = { display: C.profile.display || C.profile.name || C.name, bio: C.profile.bio || "", avatar: C.profile.avatar || "" };
+    C.profileOpen = true; C.panel = ""; C.menu = 0; render();
+    setTimeout(() => { const el = $("#profileName"); if (el) el.focus(); }, 40);
+  }
+  function closeProfile() {
+    C.profileOpen = false; C.pending = null; C.avatarBusy = false; render();
+  }
+  async function saveProfile(e) {
+    e.preventDefault();
+    if (C.avatarBusy) { toast("Wait for the photo to finish uploading."); return; }
+    const p = C.pending || {};
+    const btn = $("button[type=submit]", e.target); if (btn) btn.disabled = true;
+    try {
+      const j = await api({ action: "saveProfile", display: p.display || "", bio: p.bio || "", avatar: p.avatar || "" });
+      C.profile = j.profile; C.profileOpen = false; C.pending = null;
+      await refreshRooms(); render(); toast("Profile updated.");
+    } catch (er) { say(er); if (btn) btn.disabled = false; }
+  }
+  function profileModal() {
+    const p = C.pending || { display: "", bio: "", avatar: "" };
+    const file = h("input", { type: "file", accept: "image/jpeg,image/png,image/webp,image/gif", style: "display:none", onchange: e => avatarPicked(e.target) });
+    return h("div", { class: "profile-overlay", role: "dialog", "aria-modal": "true", "aria-labelledby": "profileTitle",
+      onclick: e => { if (e.target === e.currentTarget) closeProfile(); } },
+      h("form", { class: "profile-card", onsubmit: saveProfile },
+        h("div", { class: "profile-head" },
+          h("h2", { id: "profileTitle" }, "Your profile"),
+          h("button", { class: "iconbtn", type: "button", title: "Close", "aria-label": "Close profile", onclick: closeProfile }, "✕")),
+        h("div", { class: "profile-photo" },
+          avatar(p.avatar, p.display || C.name, "xl"),
+          h("div", { class: "row" },
+            h("button", { class: "btn ghost sm", type: "button", disabled: C.avatarBusy, onclick: () => file.click() }, C.avatarBusy ? "Uploading…" : "Change photo"),
+            p.avatar ? h("button", { class: "linkbtn danger", type: "button", onclick: () => { p.avatar = ""; render(); } }, "Remove") : null),
+          h("p", { class: "small muted" }, "A square photo looks best. JPG, PNG or WebP.")),
+        file,
+        h("div", {},
+          h("label", { class: "lbl", for: "profileName" }, "Display name"),
+          h("input", { class: "in", id: "profileName", name: "display", maxlength: "40", autocomplete: "nickname", value: p.display || "", oninput: e => { p.display = e.target.value; } })),
+        h("div", {},
+          h("label", { class: "lbl", for: "profileBio" }, "Bio"),
+          h("textarea", { class: "in", id: "profileBio", name: "bio", rows: "3", maxlength: "160", placeholder: "Class 10 · loves maths and badminton", oninput: e => { p.bio = e.target.value; } }, p.bio || "")),
+        h("p", { class: "small muted" }, "Your username @" + C.name + " stays the same. Friends find you by it."),
+        h("div", { class: "profile-actions" },
+          h("button", { class: "btn ghost", type: "button", onclick: closeProfile }, "Cancel"),
+          h("button", { class: "btn", type: "submit" }, "Save profile"))));
+  }
+
   /* ---------- WebRTC calls ---------- */
   const callSupported = () => !!(window.RTCPeerConnection && navigator.mediaDevices && navigator.mediaDevices.getUserMedia);
   const rndId = () => {
@@ -446,7 +547,7 @@
     if (CALL.state !== "idle" || CALL.incoming) { toast("You are already in a call."); return; }
     if (!callSupported()) { toast("Calls are not supported in this browser."); return; }
     const isVideo = media === "video";
-    Object.assign(CALL, { room: r.id, peer: r.name, callId: rndId(), media: isVideo ? "video" : "audio", role: "caller", state: "calling", incoming: null, pendingIce: [], startedAt: 0, muted: false, camOff: false });
+    Object.assign(CALL, { room: r.id, peer: r.name, peerAvatar: r.avatar || "", callId: rndId(), media: isVideo ? "video" : "audio", role: "caller", state: "calling", incoming: null, pendingIce: [], startedAt: 0, muted: false, camOff: false });
     renderCall();
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: isVideo });
@@ -471,13 +572,19 @@
       if (s.type === "offer") {
         if (Date.now() - s.ts > 60000) continue;
         if (CALL.state !== "idle" || CALL.incoming) { postSignal(s.room, s.callId, s.media, "decline"); continue; }
-        Object.assign(CALL, { room: s.room, peer: s.from, callId: s.callId, media: s.media === "video" ? "video" : "audio", role: "callee", state: "ringing", incoming: s, pendingIce: [], startedAt: 0, muted: false, camOff: false });
+        const peerRoom = C.rooms.find(x => x.id === s.room) || {};
+        Object.assign(CALL, { room: s.room, peer: s.from, peerAvatar: peerRoom.avatar || "", callId: s.callId, media: s.media === "video" ? "video" : "audio", role: "callee", state: "ringing", incoming: s, pendingIce: [], startedAt: 0, muted: false, camOff: false });
         clearTimeout(CALL.ringT);
         CALL.ringT = setTimeout(() => {
           if (CALL.incoming && CALL.callId === s.callId) { endCall({ notify: false, silent: true }); toast("Missed call."); }
         }, 45000);
         renderCall();
-        try { if (navigator.vibrate) navigator.vibrate([150, 80, 150]); } catch (e) {}
+        try { if (window.REVISE_RING) window.REVISE_RING.start(); } catch (e) {}
+        if (!peerRoom.avatar) refreshRooms().then(() => {
+          const r = C.rooms.find(x => x.id === CALL.room);
+          if (r && r.avatar) CALL.peerAvatar = r.avatar;
+          renderCall();
+        }).catch(() => {});
         continue;
       }
       if (s.room !== CALL.room || s.callId !== CALL.callId) continue;
@@ -500,6 +607,7 @@
 
   async function acceptCall() {
     const inc = CALL.incoming; if (!inc) return;
+    try { if (window.REVISE_RING) window.REVISE_RING.stop(); } catch (e) {}
     const isVideo = inc.media === "video";
     if (C.cur !== inc.room) openRoom(inc.room);
     CALL.incoming = null; CALL.state = "connecting"; renderCall();
@@ -530,9 +638,10 @@
     const was = CALL.state, room = CALL.room, callId = CALL.callId, media = CALL.media;
     const notify = opts.notify !== false && was !== "idle" && !!room && !!callId;
     clearTimeout(CALL.ringT); clearInterval(CALL.tickT); CALL.ringT = null; CALL.tickT = null;
+    try { if (window.REVISE_RING) window.REVISE_RING.stop(); } catch (e) {}
     if (CALL.stream) { try { CALL.stream.getTracks().forEach(t => t.stop()); } catch (e) {} }
     if (CALL.pc) { try { CALL.pc.close(); } catch (e) {} }
-    Object.assign(CALL, { pc: null, stream: null, remote: null, room: "", peer: "", callId: "", media: "audio", role: "", state: "idle", incoming: null, pendingIce: [], startedAt: 0, muted: false, camOff: false });
+    Object.assign(CALL, { pc: null, stream: null, remote: null, room: "", peer: "", peerAvatar: "", callId: "", media: "audio", role: "", state: "idle", incoming: null, pendingIce: [], startedAt: 0, muted: false, camOff: false });
     renderCall();
     if (notify) postSignal(room, callId, media, "hangup");
     if (!opts.silent && was !== "idle") toast("Call ended.");
@@ -557,7 +666,11 @@
     clearInterval(CALL.tickT);
     CALL.tickT = setInterval(() => { const el = $("#callStatusText"); if (el) el.textContent = callStatus(); }, 1000);
   }
-  const initial = n => String(n || "?").trim().slice(0, 1).toUpperCase() || "?";
+  function initial(n) { return String(n || "?").trim().slice(0, 1).toUpperCase() || "?"; }
+  function callAvatar() {
+    const safe = safeBlob(CALL.peerAvatar || "");
+    return h("div", { class: "call-avatar" }, safe ? h("img", { src: safe, alt: "" }) : initial(CALL.peer));
+  }
   function callControls(isVideo) {
     return h("div", { class: "call-bar" },
       h("div", { class: "call-who" }, h("b", {}, "@" + CALL.peer), h("span", { class: "small", id: "callStatusText" }, callStatus())),
@@ -574,7 +687,7 @@
     if (!show) { root.replaceChildren(); return; }
     if (CALL.incoming) {
       root.replaceChildren(h("div", { class: "call-card incoming" },
-        h("div", { class: "call-avatar" }, initial(CALL.peer)),
+        callAvatar(),
         h("h2", {}, "Incoming " + (CALL.media === "video" ? "video" : "voice") + " call"),
         h("p", { class: "muted" }, "@" + CALL.peer),
         h("div", { class: "call-btns" },
@@ -591,11 +704,11 @@
       if (CALL.stream) lv.srcObject = CALL.stream;
       const hasRemote = !!(CALL.remote && CALL.remote.getVideoTracks().length);
       card.classList.toggle("has-remote", hasRemote);
-      card.append(rv, h("div", { class: "call-overlay" }, h("div", { class: "call-avatar" }, initial(CALL.peer)), h("b", {}, "@" + CALL.peer)), lv, callControls(true));
+      card.append(rv, h("div", { class: "call-overlay" }, callAvatar(), h("b", {}, "@" + CALL.peer)), lv, callControls(true));
     } else {
       const ra = h("audio", { autoplay: true, playsinline: true });
       if (CALL.remote) ra.srcObject = CALL.remote;
-      card.append(ra, h("div", { class: "call-avatar" }, initial(CALL.peer)), h("h2", {}, "@" + CALL.peer), callControls(false));
+      card.append(ra, callAvatar(), h("h2", {}, "@" + CALL.peer), callControls(false));
     }
     root.replaceChildren(card);
   }
@@ -625,7 +738,13 @@
         h("button", { class: "btn ghost sm", type: "button", onclick: () => { C.panel = ""; render(); } }, "Cancel"))) : null;
     const shell = h("div", { class: "chat-shell" + (C.cur ? " open" : "") },
       h("aside", { class: "chat-side", "aria-label": "Your chats" },
-        h("div", { class: "side-top" }, h("b", {}, "@" + C.name), h("button", { class: "linkbtn", type: "button", onclick: () => signOut(false) }, "Sign out")),
+        h("div", { class: "side-top" },
+          h("button", { class: "side-me", type: "button", title: "Edit your profile", "aria-label": "Edit your profile", onclick: openProfile },
+            avatar(C.profile.avatar, C.profile.display || C.name),
+            h("span", { class: "side-meta" },
+              h("b", {}, C.profile.display || "@" + C.name),
+              h("span", { class: "small muted" }, C.profile.display && C.profile.display !== C.name ? "@" + C.name : "Edit profile"))),
+          h("button", { class: "linkbtn", type: "button", onclick: () => signOut(false) }, "Sign out")),
         h("div", { class: "contact-search" },
           h("span", { class: "sicon", "aria-hidden": "true" }),
           h("input", { class: "in", id: "contactSearch", type: "search", placeholder: "Search contacts", value: C.search, autocomplete: "off", autocapitalize: "none", spellcheck: "false", "aria-label": "Search contacts",
@@ -656,7 +775,7 @@
                 if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); }
               } }),
             h("button", { class: "btn", id: "chatSend", type: "submit" }, C.edit ? "Save" : "Send")))));
-    root.replaceChildren(shell);
+    root.replaceChildren(...[shell, C.profileOpen ? profileModal() : null].filter(Boolean));
     if (C.edit) { const t = $("#chatIn"); if (t) t.value = C.edit.draft || ""; }
     renderList(); renderHead(); renderMsgs(true);
     renderEditBar(); renderAttachBar(); renderEmoji(); renderMic(); updateSendLabel();
@@ -664,8 +783,10 @@
   function renderList() {
     const ul = $("#roomList"); if (!ul) return;
     const q = normName(C.search);
-    const rooms = q ? C.rooms.filter(r => String(r.name || "").toLowerCase().includes(q)) : C.rooms;
-    const exact = q && C.rooms.some(r => String(r.name || "").toLowerCase() === q);
+    const rooms = q ? C.rooms.filter(r => String(r.name || "").toLowerCase().includes(q) ||
+      (r.type === "dm" && String(r.display || "").toLowerCase().includes(q))) : C.rooms;
+    const exact = q && C.rooms.some(r => String(r.name || "").toLowerCase() === q ||
+      (r.type === "dm" && String(r.display || "").toLowerCase() === q));
     const canStart = q && NAME_RE.test(q) && !exact;
     if (!rooms.length && !canStart) {
       const hint = q ? (NAME_RE.test(q) ? "Search a username, or tap New contact." : "Use 3–20 letters, numbers or underscores.") : "Tap New contact or search a username above.";
@@ -673,9 +794,10 @@
       return;
     }
     const items = rooms.map(r => { const n = r.id === C.cur ? 0 : unread(r);
+      const av = r.type === "dm" ? avatar(r.avatar, r.name) : h("span", { class: "av", "aria-hidden": "true" }, "#");
       return h("li", {}, h("button", { class: "room" + (r.id === C.cur ? " on" : ""), type: "button", onclick: () => openRoom(r.id) },
-        h("span", { class: "av", "aria-hidden": "true" }, r.type === "dm" ? r.name[0].toUpperCase() : "#"),
-        h("span", { class: "rt" }, h("b", {}, r.type === "dm" ? "@" + r.name : r.name), h("span", { class: "small muted rl" }, r.last ? (r.last.u === C.name ? "You: " : (r.type === "group" ? r.last.u + ": " : "")) + r.last.t : r.type === "group" ? r.members + " members" : r.name === C.name ? "Message yourself" : "Say hi")),
+        av,
+        h("span", { class: "rt" }, h("b", {}, labelOf(r)), h("span", { class: "small muted rl" }, r.last ? (r.last.u === C.name ? "You: " : (r.type === "group" ? r.last.u + ": " : "")) + r.last.t : r.type === "group" ? r.members + " members" : r.name === C.name ? "Message yourself" : "Say hi")),
         n ? h("span", { class: "unread", "aria-label": n + " new" }, n > 99 ? "99+" : String(n)) : null)); });
     if (canStart) items.push(h("li", {}, h("button", { class: "room start", type: "button", onclick: () => startContact(q) },
       h("span", { class: "av", "aria-hidden": "true" }, "+"),
@@ -687,8 +809,12 @@
     $(".chat-shell") && $(".chat-shell").classList.toggle("open", !!r);
     if (!r) { t.replaceChildren(h("span", { class: "muted" }, "Pick a chat on the left, or start a new one.")); return; }
     const self = r.type === "dm" && r.name === C.name;
+    const sub = r.type === "group" ? (r.code ? "Invite code " + r.code + " · " : "") + r.members + " members" :
+      self ? "Message yourself" :
+      (r.display && r.display !== r.name ? "@" + r.name : "Direct message") + (r.bio ? " · " + r.bio : "");
     t.replaceChildren(...[h("button", { class: "btn ghost sm backbtn", type: "button", onclick: () => { C.cur = null; C.edit = null; C.menu = 0; render(); } }, "‹ Chats"),
-      h("div", { class: "ttl" }, h("b", {}, r.type === "dm" ? "@" + r.name : r.name), h("span", { class: "small muted", id: "chatInfo" }, r.type === "group" ? (r.code ? "Invite code " + r.code + " · " : "") + r.members + " members" : self ? "Message yourself" : "Direct message")),
+      r.type === "dm" ? avatar(r.avatar, r.name, "sm") : null,
+      h("div", { class: "ttl" }, h("b", {}, labelOf(r)), h("span", { class: "small muted", id: "chatInfo" }, sub)),
       r.type === "dm" && !self ? h("button", { class: "iconbtn callicon", type: "button", title: "Voice call", "aria-label": "Voice call", onclick: () => startCall("audio") }, "📞") : null,
       r.type === "dm" && !self ? h("button", { class: "iconbtn callicon", type: "button", title: "Video call", "aria-label": "Video call", onclick: () => startCall("video") }, "🎥") : null,
       r.type === "group" ? h("button", { class: "linkbtn", type: "button", onclick: showMembers }, "Members") : null,
@@ -748,7 +874,7 @@
     if (C.ok) {
       try { const r = await fetch(UPLOAD); const j = r.ok ? await r.json() : null; C.upload = !!(j && j.ok); } catch (e) { C.upload = false; }
     } else { C.upload = false; }
-    render(); if (C.ok && C.token) { await refreshRooms(); startTimers(); }
+    render(); if (C.ok && C.token) { await refreshRooms(); refreshProfile(); startTimers(); }
   }
   window.addEventListener("hashchange", () => { if (view() && C.token) { refreshRooms(); poll(); pollSignals(); } });
   document.addEventListener("visibilitychange", () => { if (!document.hidden && C.token) { if (view()) { refreshRooms(); poll(); } pollSignals(); } });
@@ -759,6 +885,8 @@
     const p = $("#emojiPop");
     if (p && el && !p.contains(el) && !el.closest("[data-emoji]")) { C.emoji = false; renderEmoji(); }
   });
+  document.addEventListener("keydown", e => { if (e.key === "Escape" && C.profileOpen) closeProfile(); });
+  window.REVISE_CHAT_PROFILE = openProfile;
   window.addEventListener("pagehide", () => { if (CALL.state !== "idle" || CALL.incoming) endCall({ notify: true, silent: true }); });
   init();
 })();
