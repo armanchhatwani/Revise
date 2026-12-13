@@ -2,11 +2,12 @@
 /* Uploads chat attachments.
    Primary storage is Vercel Blob (BLOB_READ_WRITE_TOKEN, created automatically
    when a Blob store is connected to the project). When no Blob store is
-   connected, small files are kept in Upstash Redis and served by /api/file,
-   so photos, voice notes and files work with the same chat setup.
+   connected, small files are kept in chat storage (Firestore) and served by
+   /api/file, so photos, voice notes and files work with the same chat setup.
    Files are sent as JSON base64 so the function works without a multipart
    parser. Keep the limit below Vercel's 4.5 MB request body cap. */
 const crypto = require("crypto");
+const STORE = require("./store.js");
 const CHAT = require("./chat.js");
 
 const MAX = 3 * 1024 * 1024;
@@ -60,7 +61,7 @@ module.exports = async function handler(req, res) {
   if (!b || typeof b !== "object") return fail(res, 400, "bad_request");
 
   try {
-    if (await CHAT.limit("rl:upload:" + me, 60, 3600)) return fail(res, 429, "rate_limited");
+    if (await STORE.limit("rl:upload:" + me, 60, 3600)) return fail(res, 429, "rate_limited");
   } catch (e) {
     return fail(res, 503, "not_configured");
   }
@@ -81,8 +82,8 @@ module.exports = async function handler(req, res) {
   if (!blobToken()) {
     try {
       const id = crypto.randomBytes(16).toString("hex");
-      const rec = JSON.stringify({ name, type, size: buf.length, data: buf.toString("base64"), ts: Date.now() });
-      await CHAT.r1("SET", "file:" + id, rec, "EX", FILE_TTL);
+      const rec = { name, type, size: buf.length, data: buf.toString("base64"), ts: Date.now() };
+      await STORE.putFile(id, rec, b.persist === true ? 180 * 86400 : FILE_TTL);
       return res.status(200).json({ url: "/api/file?id=" + id, name, size: buf.length, type });
     } catch (e) {
       return fail(res, 502, "upload_failed");

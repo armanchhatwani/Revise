@@ -241,6 +241,10 @@ label.lbl { display: block; font-size: 12px; font-weight: 600; color: var(--mute
 .chat-shell.open .chat-side { display: none; }
 .chat-shell.open .chat-main { display: flex; }
 .side-top { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.side-me { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 2px; border: 0; border-radius: 12px; background: transparent; color: inherit; text-align: left; cursor: pointer; }
+.side-me:hover, .side-me:focus-visible { background: var(--soft); }
+.side-meta { display: grid; min-width: 0; line-height: 1.25; }
+.side-meta b { max-width: 150px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; }
 .side-actions .btn { flex: 1 1 auto; }
 .contact-search { position: relative; }
 .contact-search .in { min-height: 42px; padding-left: 36px; font-size: 14px; }
@@ -254,7 +258,10 @@ label.lbl { display: block; font-size: 12px; font-weight: 600; color: var(--mute
 .roomlist { gap: 4px; }
 .room { width: 100%; display: flex; align-items: center; gap: 10px; text-align: left; padding: 8px; min-height: 56px; border: 0; border-radius: 12px; background: transparent; cursor: pointer; }
 .room:hover, .room.on { background: var(--soft); }
-.av { flex: none; width: 40px; height: 40px; border-radius: 50%; display: grid; place-items: center; background: var(--accent); color: var(--accent-ink); font: 700 1rem var(--font-display); }
+.av { flex: none; width: 40px; height: 40px; border-radius: 50%; display: grid; place-items: center; overflow: hidden; background: var(--accent); color: var(--accent-ink); font: 700 1rem var(--font-display); }
+.av img { width: 100%; height: 100%; object-fit: cover; border-radius: 50%; }
+.av.sm { width: 32px; height: 32px; font-size: 0.85rem; }
+.av.xl { width: 96px; height: 96px; font-size: 2rem; }
 .rt { flex: 1; min-width: 0; display: grid; }
 .rt b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
 .rl { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -348,10 +355,32 @@ body.calling { overflow: hidden; }
 .call-card.video .callbtn { background: rgba(255, 255, 255, 0.16); border-color: rgba(255, 255, 255, 0.28); color: #fff; }
 .callbtn.end { background: var(--bad); border-color: var(--bad); color: #fff; font-weight: 700; }
 .call-card.video .callbtn.end { background: #c0392b; border-color: #c0392b; }
+.call-avatar img { width: 100%; height: 100%; object-fit: cover; border-radius: 50%; }
+.call-card.incoming .call-avatar { animation: callpulse 1.6s ease-out infinite; }
+@keyframes callpulse { 50% { box-shadow: 0 0 0 14px rgba(241, 194, 50, 0.12); } }
+
+/* ---------- Profile ---------- */
+.profile-overlay { position: fixed; inset: 0; z-index: 1100; display: grid; place-items: center; padding: 16px; overflow: auto; background: rgba(6, 14, 10, 0.72); backdrop-filter: blur(6px); }
+.profile-card { width: min(440px, 100%); max-height: calc(100dvh - 32px); overflow: auto; display: grid; gap: 12px; padding: 18px; border: 1px solid var(--line); border-radius: 18px; background: var(--surface); box-shadow: 0 24px 80px rgba(0, 0, 0, 0.35); }
+.profile-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.profile-head h2 { margin: 0; }
+.profile-photo { display: flex; align-items: center; flex-wrap: wrap; gap: 14px; padding: 4px 0; }
+.profile-photo .row { align-items: center; }
+.profile-card textarea.in { min-height: 82px; padding: 10px 12px; resize: vertical; }
+.profile-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 2px; }
+
+/* ---------- Tutor web results ---------- */
+.bubble .web-tag { display: inline-block; margin-left: 8px; vertical-align: middle; white-space: nowrap; background: var(--hi); color: #1c1a08; }
+.bubble .web-status { margin-top: 6px; font-style: italic; }
+.bubble .web-sources { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; }
+.bubble .web-sources .search-link { font-size: 13px; }
+
 @media (max-width: 480px) {
   .emoji-pop { grid-template-columns: repeat(7, minmax(0, 1fr)); }
   .compose-tools { gap: 0; }
   .iconbtn { width: 34px; font-size: 17px; }
   .call-card { padding: 16px; }
   .call-card.video { padding: 0; }
+  .profile-overlay { padding: 10px; }
+  .profile-card { padding: 16px; }
 }

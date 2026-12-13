@@ -1,25 +1,18 @@
 "use strict";
 /* Padhai Desk chat: direct messages and group chats.
-   Storage is Upstash Redis over its REST API (free tier, one click in the Vercel Marketplace).
+   Storage lives in api/store.js (Firebase Firestore, with an Upstash Redis
+   fallback until Firebase credentials are added).
    Environment variables:
-     UPSTASH_REDIS_REST_URL + UPSTASH_REDIS_REST_TOKEN   (or KV_REST_API_URL + KV_REST_API_TOKEN)
+     FIREBASE_SERVICE_ACCOUNT, or FIREBASE_PROJECT_ID + FIREBASE_CLIENT_EMAIL + FIREBASE_PRIVATE_KEY
      CHAT_SECRET   a long random string, used to sign login tokens
    The browser polls this function every few seconds; no websocket server is needed. */
 const crypto = require("crypto");
 const { promisify } = require("util");
 const scrypt = promisify(crypto.scrypt);
+const STORE = require("./store.js");
 
-const base = () => (process.env.UPSTASH_REDIS_REST_URL || process.env.KV_REST_API_URL || "").replace(/\/$/, "");
-const rtok = () => process.env.UPSTASH_REDIS_REST_TOKEN || process.env.KV_REST_API_TOKEN || "";
 const secret = () => process.env.CHAT_SECRET || "";
-const configured = () => !!(base() && rtok() && secret().length >= 16);
-
-async function rx(cmds) {
-  const r = await fetch(base() + "/pipeline", { method: "POST", headers: { Authorization: "Bearer " + rtok(), "Content-Type": "application/json" }, body: JSON.stringify(cmds) });
-  if (!r.ok) throw new Error("redis " + r.status);
-  return (await r.json()).map(x => { if (x.error) throw new Error(x.error); return x.result; });
-}
-const r1 = async (...c) => (await rx([c]))[0];
+const configured = () => STORE.configured() && secret().length >= 16;
 
 /* ---------- tokens and passwords ---------- */
 const hmac = p => crypto.createHmac("sha256", secret()).update(p).digest();
@@ -36,11 +29,7 @@ function verify(t) {
   try { const o = JSON.parse(Buffer.from(p, "base64url").toString()); return o.e > Date.now() ? o.n : null; } catch (e) { return null; }
 }
 async function hashPw(pw, salt) { return (await scrypt(pw, salt, 32)).toString("hex"); }
-async function limit(key, max, secs) {
-  const n = await r1("INCR", key);
-  if (n === 1) await r1("EXPIRE", key, secs);
-  return n > max;
-}
+const limit = (key, max, secs) => STORE.limit(key, max, secs);
 
 /* ---------- helpers ---------- */
 const NAME = /^[a-z0-9_]{3,20}$/;
@@ -52,7 +41,7 @@ const code6 = () => Array.from(crypto.randomBytes(6), b => CODE_CHARS[b % CODE_C
 const dmId = (a, b) => "d_" + [a, b].sort().join("~");
 const otherOf = (id, me) => id.slice(2).split("~").find(x => x !== me) || me;
 const parse = s => { try { return JSON.parse(s); } catch (e) { return null; } };
-const MAX_ROOMS = 60, MAX_MEMBERS = 50, KEEP = 300;
+const MAX_ROOMS = 60;
 const KINDS = new Set(["text", "image", "video", "audio", "file"]);
 const KIND_LABEL = { image: "📷 Photo", video: "🎬 Video", audio: "🎤 Voice message", file: "📎 File" };
 const BLOB_HOST = ".public.blob.vercel-storage.com";
@@ -67,39 +56,23 @@ function isBlob(u) {
   } catch (e) { return false; }
 }
 const isFile = u => FILE_URL.test(String(u));
-function previewOf(m) {
-  if (!m) return "";
-  if (m.deleted) return "Message deleted";
-  if (m.kind && m.kind !== "text") return (KIND_LABEL[m.kind] || "📎 File") + (m.t ? ": " + m.t : "");
-  return String(m.t || "");
+const safeAvatar = u => isBlob(u) || isFile(u) ? String(u) : "";
+function publicProfile(u) {
+  if (!u || typeof u !== "object") return null;
+  return {
+    name: u.name,
+    display: clip(u.display, 40) || u.name,
+    bio: clip(u.bio, 160),
+    avatar: safeAvatar(u.avatar)
+  };
 }
 
 async function isMember(room, me) {
-  if (typeof room !== "string" || !/^[dg]_[a-z0-9_~]{3,60}$/.test(room)) return false;
-  return (await r1("SISMEMBER", "room:" + room + ":members", me)) === 1;
-}
-
-/* Edit/delete events let every open chat update a message without downloading
-   the whole history again. The 200-event history is enough for live clients. */
-async function addEvent(room, event) {
-  const id = await r1("INCR", "room:" + room + ":ev");
-  event.id = id;
-  await rx([["RPUSH", "room:" + room + ":events", JSON.stringify(event)], ["LTRIM", "room:" + room + ":events", -200, -1]]);
-  return id;
+  return STORE.isMember(room, me);
 }
 
 function cleanText(v) {
   return String(v == null ? "" : v).replace(/\r/g, "").replace(/\n{3,}/g, "\n\n").trim().slice(0, 1000);
-}
-
-async function findMessage(room, s) {
-  const key = "room:" + room + ":msgs";
-  const raw = (await r1("LRANGE", key, 0, -1)) || [];
-  for (let i = 0; i < raw.length; i++) {
-    const m = parse(raw[i]);
-    if (m && m.s === s) return { key, idx: i, msg: m };
-  }
-  return null;
 }
 
 /* ---------- actions ---------- */
@@ -111,60 +84,77 @@ A.register = async (b, me, res, ip) => {
   if (pw.length < 6 || pw.length > 100) return fail(res, 400, "bad_password");
   if (await limit("rl:reg:" + ip, 10, 3600)) return fail(res, 429, "rate_limited");
   const salt = crypto.randomBytes(16).toString("hex");
-  const rec = JSON.stringify({ name, salt, hash: await hashPw(pw, salt), ts: Date.now() });
-  if ((await r1("SET", "user:" + name, rec, "NX")) !== "OK") return fail(res, 409, "name_taken");
-  return res.status(200).json({ token: sign(name), name });
+  const user = { name, display: name, bio: "", avatar: "", salt, hash: await hashPw(pw, salt), ts: Date.now() };
+  if (!(await STORE.createUser(user))) return fail(res, 409, "name_taken");
+  return res.status(200).json({ token: sign(name), name, profile: publicProfile(user) });
 };
 
 A.login = async (b, me, res, ip) => {
   const name = clip(b.name, 20).toLowerCase(), pw = String(b.password || "");
   if (!NAME.test(name) || !pw) return fail(res, 400, "bad_login");
   if (await limit("rl:login:" + name, 10, 600) || await limit("rl:loginip:" + ip, 40, 600)) return fail(res, 429, "rate_limited");
-  const u = parse(await r1("GET", "user:" + name));
+  const u = await STORE.getUser(name);
   if (!u) return fail(res, 401, "bad_login");
   const a = Buffer.from(await hashPw(pw, u.salt)), c = Buffer.from(u.hash);
   if (a.length !== c.length || !crypto.timingSafeEqual(a, c)) return fail(res, 401, "bad_login");
-  return res.status(200).json({ token: sign(name), name });
+  return res.status(200).json({ token: sign(name), name, profile: publicProfile(u) });
+};
+
+A.me = async (b, me, res) => {
+  const u = await STORE.getUser(me);
+  if (!u) return fail(res, 404, "no_user");
+  return res.status(200).json({ profile: publicProfile(u) });
+};
+
+A.profile = async (b, me, res) => {
+  const name = b.name ? clip(b.name, 20).toLowerCase() : me;
+  if (!NAME.test(name)) return fail(res, 400, "bad_name");
+  const u = await STORE.getUser(name);
+  if (!u) return fail(res, 404, "no_user");
+  return res.status(200).json({ profile: publicProfile(u) });
+};
+
+A.saveProfile = async (b, me, res) => {
+  if (await limit("rl:profile:" + me, 20, 3600)) return fail(res, 429, "rate_limited");
+  const u = await STORE.getUser(me);
+  if (!u) return fail(res, 404, "no_user");
+  const display = clip(b.display, 40);
+  const bio = clip(b.bio, 160);
+  const avatar = b.avatar == null || b.avatar === "" ? "" : safeAvatar(b.avatar);
+  if (b.avatar && !avatar) return fail(res, 400, "bad_avatar");
+  const next = Object.assign({}, u, { display, bio, avatar, updatedAt: Date.now() });
+  await STORE.saveUser(next);
+  const profile = publicProfile(next);
+  await STORE.syncPeer(me, profile);
+  return res.status(200).json({ profile });
 };
 
 A.rooms = async (b, me, res) => {
-  const ids = (await r1("SMEMBERS", "user:" + me + ":rooms")) || [];
-  if (!ids.length) return res.status(200).json({ rooms: [] });
-  const cmds = [];
-  for (const id of ids) cmds.push(["GET", "room:" + id + ":meta"], ["GET", "room:" + id + ":seq"], ["LRANGE", "room:" + id + ":msgs", -1, -1], ["SCARD", "room:" + id + ":members"]);
-  const out = await rx(cmds), rooms = [];
-  ids.forEach((id, i) => {
-    const meta = parse(out[i * 4]) || {}, last = parse((out[i * 4 + 2] || [])[0]);
-    rooms.push({
-      id, type: id[0] === "d" ? "dm" : "group", name: id[0] === "d" ? otherOf(id, me) : (meta.name || "Group"),
-      code: id[0] === "g" && meta.owner === me ? meta.code : undefined, owner: meta.owner,
-      seq: Number(out[i * 4 + 1]) || 0, members: Number(out[i * 4 + 3]) || 0,
-      last: last ? { u: last.u, t: previewOf(last).slice(0, 80), ts: last.ts } : null
-    });
-  });
-  rooms.sort((x, y) => ((y.last && y.last.ts) || 0) - ((x.last && x.last.ts) || 0));
-  return res.status(200).json({ rooms });
+  return res.status(200).json({ rooms: await STORE.roomList(me) });
 };
 
 A.startDm = async (b, me, res) => {
   const to = clip(b.to, 20).toLowerCase();
   if (!NAME.test(to)) return fail(res, 400, "bad_name");
-  if (to !== me && !(await r1("EXISTS", "user:" + to))) return fail(res, 404, "no_user");
   const id = dmId(me, to);
-  if ((await r1("SCARD", "user:" + me + ":rooms")) >= MAX_ROOMS && !(await r1("SISMEMBER", "user:" + me + ":rooms", id))) return fail(res, 400, "too_many_rooms");
-  await rx([["SET", "room:" + id + ":meta", JSON.stringify({ id, type: "dm" }), "NX"], ["SADD", "room:" + id + ":members", me, to], ["SADD", "user:" + me + ":rooms", id], ["SADD", "user:" + to + ":rooms", id]]);
+  const known = await STORE.isMember(id, me);
+  if (!known && to !== me && !(await STORE.getUser(to))) return fail(res, 404, "no_user");
+  if (!known && (await STORE.roomCount(me)) >= MAX_ROOMS) return fail(res, 400, "too_many_rooms");
+  const mine = await STORE.getUser(me);
+  const theirs = to === me ? mine : await STORE.getUser(to);
+  await STORE.createDm(id, me, to, publicProfile(mine), publicProfile(theirs));
   return res.status(200).json({ id });
 };
 
 A.createGroup = async (b, me, res) => {
   const name = clip(b.name, 40);
   if (name.length < 2) return fail(res, 400, "bad_group_name");
-  if ((await r1("SCARD", "user:" + me + ":rooms")) >= MAX_ROOMS) return fail(res, 400, "too_many_rooms");
+  if ((await STORE.roomCount(me)) >= MAX_ROOMS) return fail(res, 400, "too_many_rooms");
   const id = "g_" + rid();
   let code = null;
-  for (let i = 0; i < 6 && !code; i++) { const c = code6(); if ((await r1("SET", "code:" + c, id, "NX")) === "OK") code = c; }
+  for (let i = 0; i < 6 && !code; i++) { const c = code6(); if (await STORE.claimCode(c, id)) code = c; }
   if (!code) return fail(res, 500, "try_again");
-  await rx([["SET", "room:" + id + ":meta", JSON.stringify({ id, type: "group", name, owner: me, code, ts: Date.now() })], ["SADD", "room:" + id + ":members", me], ["SADD", "user:" + me + ":rooms", id]]);
+  await STORE.createGroup(id, { name, code }, me);
   return res.status(200).json({ id, code });
 };
 
@@ -172,24 +162,24 @@ A.joinGroup = async (b, me, res) => {
   const code = clip(b.code, 12).toUpperCase().replace(/[^A-Z0-9]/g, "");
   if (code.length !== 6) return fail(res, 400, "bad_code");
   if (await limit("rl:join:" + me, 15, 600)) return fail(res, 429, "rate_limited");
-  const id = await r1("GET", "code:" + code);
+  const id = await STORE.resolveCode(code);
   if (!id) return fail(res, 404, "bad_code");
-  if (await r1("SISMEMBER", "room:" + id + ":members", me)) return res.status(200).json({ id });
-  if ((await r1("SCARD", "room:" + id + ":members")) >= MAX_MEMBERS) return fail(res, 400, "group_full");
-  if ((await r1("SCARD", "user:" + me + ":rooms")) >= MAX_ROOMS) return fail(res, 400, "too_many_rooms");
-  await rx([["SADD", "room:" + id + ":members", me], ["SADD", "user:" + me + ":rooms", id]]);
+  if (await STORE.isMember(id, me)) return res.status(200).json({ id });
+  if ((await STORE.roomCount(me)) >= MAX_ROOMS) return fail(res, 400, "too_many_rooms");
+  const joined = await STORE.joinRoom(id, me);
+  if (joined && joined.error) return fail(res, 400, joined.error);
   return res.status(200).json({ id });
 };
 
 A.leave = async (b, me, res) => {
   if (!(await isMember(b.room, me))) return fail(res, 403, "not_member");
-  await rx([["SREM", "room:" + b.room + ":members", me], ["SREM", "user:" + me + ":rooms", b.room]]);
+  await STORE.leaveRoom(b.room, me);
   return res.status(200).json({ ok: true });
 };
 
 A.members = async (b, me, res) => {
   if (!(await isMember(b.room, me))) return fail(res, 403, "not_member");
-  return res.status(200).json({ members: ((await r1("SMEMBERS", "room:" + b.room + ":members")) || []).sort() });
+  return res.status(200).json({ members: await STORE.members(b.room) });
 };
 
 A.send = async (b, me, res) => {
@@ -209,10 +199,9 @@ A.send = async (b, me, res) => {
     };
   }
   if (await limit("rl:msg:" + me, 30, 60)) return fail(res, 429, "rate_limited");
-  const s = await r1("INCR", "room:" + b.room + ":seq");
-  const msg = { s, u: me, t, ts: Date.now() };
-  if (kind !== "text") { msg.kind = kind; Object.assign(msg, att); }
-  await rx([["RPUSH", "room:" + b.room + ":msgs", JSON.stringify(msg)], ["LTRIM", "room:" + b.room + ":msgs", -KEEP, -1]]);
+  const draft = { u: me, t, ts: Date.now() };
+  if (kind !== "text") { draft.kind = kind; Object.assign(draft, att); }
+  const msg = await STORE.addMessage(b.room, draft);
   return res.status(200).json({ msg });
 };
 
@@ -221,15 +210,16 @@ A.edit = async (b, me, res) => {
   const s = Math.max(0, Number(b.s) || 0);
   if (!s) return fail(res, 400, "bad_message");
   if (await limit("rl:edit:" + me, 60, 60)) return fail(res, 429, "rate_limited");
-  const found = await findMessage(b.room, s);
+  const found = await STORE.findMessage(b.room, s);
   if (!found) return fail(res, 404, "not_found");
   if (found.msg.u !== me) return fail(res, 403, "not_owner");
   if (found.msg.deleted) return fail(res, 400, "deleted");
   const t = cleanText(b.text);
   if (!t) return fail(res, 400, "empty");
   const msg = Object.assign({}, found.msg, { t, editedAt: Date.now() });
-  await r1("LSET", found.key, found.idx, JSON.stringify(msg));
-  await addEvent(b.room, { type: "edit", s: msg.s, msg, ts: msg.editedAt });
+  await STORE.putMessage(b.room, found, msg);
+  await STORE.addEvent(b.room, { type: "edit", s: msg.s, msg, ts: msg.editedAt });
+  await STORE.refreshLast(b.room);
   return res.status(200).json({ ok: true, msg });
 };
 
@@ -238,29 +228,23 @@ A.delete = async (b, me, res) => {
   const s = Math.max(0, Number(b.s) || 0);
   if (!s) return fail(res, 400, "bad_message");
   if (await limit("rl:del:" + me, 30, 60)) return fail(res, 429, "rate_limited");
-  const found = await findMessage(b.room, s);
+  const found = await STORE.findMessage(b.room, s);
   if (!found) return fail(res, 404, "not_found");
   if (found.msg.u !== me) return fail(res, 403, "not_owner");
   if (found.msg.deleted) return res.status(200).json({ ok: true, msg: found.msg });
   const msg = { s: found.msg.s, u: found.msg.u, ts: found.msg.ts, deleted: true, deletedAt: Date.now() };
-  await r1("LSET", found.key, found.idx, JSON.stringify(msg));
-  await addEvent(b.room, { type: "delete", s: msg.s, msg, ts: msg.deletedAt });
+  await STORE.putMessage(b.room, found, msg);
+  await STORE.addEvent(b.room, { type: "delete", s: msg.s, msg, ts: msg.deletedAt });
+  await STORE.refreshLast(b.room);
   return res.status(200).json({ ok: true, msg });
 };
 
 A.poll = async (b, me, res) => {
-  if (!(await isMember(b.room, me))) return fail(res, 403, "not_member");
   const since = Math.max(0, Number(b.since) || 0);
   const sinceEv = Math.max(0, Number(b.sinceEv) || 0);
-  const ev = Number(await r1("GET", "room:" + b.room + ":ev")) || 0;
-  let events = [];
-  if (sinceEv && ev > sinceEv) {
-    const rawEv = (await r1("LRANGE", "room:" + b.room + ":events", -200, -1)) || [];
-    events = rawEv.map(parse).filter(e => e && e.id > sinceEv && e.id <= ev);
-  }
-  const raw = (await r1("LRANGE", "room:" + b.room + ":msgs", -80, -1)) || [];
-  const msgs = raw.map(parse).filter(m => m && m.s > since - 5);
-  return res.status(200).json({ msgs, ev, events });
+  const data = await STORE.pollRoom(String(b.room || ""), me, since, sinceEv);
+  if (!data) return fail(res, 403, "not_member");
+  return res.status(200).json(data);
 };
 
 /* Call signalling. The browser stores short-lived WebRTC offers, answers and
@@ -292,21 +276,19 @@ A.signal = async (b, me, res) => {
     if (!cand.candidate) return fail(res, 400, "bad_call");
     sig.candidate = cand;
   }
-  await rx([["RPUSH", "user:" + sig.to + ":signals", JSON.stringify(sig)], ["LTRIM", "user:" + sig.to + ":signals", -100, -1]]);
+  await STORE.pushSignal(sig.to, sig);
   return res.status(200).json({ ok: true, id: sig.id });
 };
 
 A.signals = async (b, me, res) => {
-  const raw = (await r1("LRANGE", "user:" + me + ":signals", -60, -1)) || [];
-  const cutoff = Date.now() - 120000;
-  const signals = raw.map(parse).filter(s => s && s.to === me && s.ts >= cutoff);
+  const signals = await STORE.listSignals(me, Date.now() - 120000);
   return res.status(200).json({ signals });
 };
 
 /* ---------- entry ---------- */
 module.exports = async function handler(req, res) {
   res.setHeader("Cache-Control", "no-store");
-  if (req.method === "GET") return res.status(configured() ? 200 : 503).json({ ok: configured() });
+  if (req.method === "GET") return res.status(configured() ? 200 : 503).json({ ok: configured(), mode: STORE.mode() });
   if (req.method !== "POST") { res.setHeader("Allow", "GET, POST"); return fail(res, 405, "bad_request"); }
   if (!configured()) return fail(res, 503, "not_configured");
   let b = req.body;
@@ -323,8 +305,8 @@ module.exports = async function handler(req, res) {
   catch (e) { return fail(res, 502, "upstream_error"); }
 };
 
-/* Reused by /api/upload and /api/file for auth, limits and fallback storage. */
+/* Reused by /api/upload for auth, limits and the storage mode. */
 module.exports.verify = verify;
 module.exports.limit = limit;
-module.exports.r1 = r1;
 module.exports.configured = configured;
+module.exports.mode = STORE.mode;

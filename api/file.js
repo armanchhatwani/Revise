@@ -1,10 +1,9 @@
 "use strict";
-/* Serves attachments that /api/upload kept in Upstash Redis because no Vercel
+/* Serves attachments that /api/upload kept in chat storage because no Vercel
    Blob store is connected. URLs contain a random 128-bit id and are public,
    like the Blob URLs they replace. */
-const CHAT = require("./chat.js");
+const STORE = require("./store.js");
 
-const parse = s => { try { return JSON.parse(s); } catch (e) { return null; } };
 const notFound = res => { res.status(404).json({ error: "not_found" }); };
 
 module.exports = async function handler(req, res) {
@@ -16,7 +15,7 @@ module.exports = async function handler(req, res) {
   if (!/^[a-f0-9]{32}$/.test(id)) return notFound(res);
 
   let rec = null;
-  try { rec = parse(await CHAT.r1("GET", "file:" + id)); } catch (e) { return res.status(503).json({ error: "not_configured" }); }
+  try { rec = await STORE.getFile(id); } catch (e) { return res.status(503).json({ error: "not_configured" }); }
   if (!rec || !rec.data) return notFound(res);
 
   let buf;

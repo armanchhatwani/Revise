@@ -4,7 +4,7 @@
       "maxDuration": 30
     },
     "api/chat.js": {
-      "maxDuration": 15
+      "maxDuration": 20
     },
     "api/upload.js": {
       "maxDuration": 30

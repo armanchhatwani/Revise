@@ -21,6 +21,93 @@ function toast(msg) {
   const t = $("#toast"); t.textContent = msg; t.classList.add("show");
   clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.remove("show"), 3000);
 }
+
+/* ---------- call ringtones ---------- */
+const RING_KEY = "padhai-ring-v1";
+const RINGTONES = [
+  { id: "classic", name: "Classic bell" },
+  { id: "chime", name: "Chime" },
+  { id: "marimba", name: "Marimba" },
+  { id: "digital", name: "Digital beep" },
+  { id: "soft", name: "Soft pulse" },
+  { id: "silent", name: "Silent (vibrate only)" }
+];
+const RING = (() => {
+  const AC = window.AudioContext || window.webkitAudioContext;
+  let ctx = null, timer = null, vib = null, running = false;
+  const choice = () => {
+    let v = ""; try { v = localStorage.getItem(RING_KEY) || ""; } catch (e) {}
+    return RINGTONES.some(r => r.id === v) ? v : "classic";
+  };
+  function ensure() {
+    if (!AC) return null;
+    if (!ctx) ctx = new AC();
+    if (ctx.state === "suspended") ctx.resume().catch(() => {});
+    return ctx;
+  }
+  function tone(c, freq, at, dur, type, gain, endFreq) {
+    const o = c.createOscillator(), g = c.createGain();
+    o.type = type || "sine"; o.frequency.setValueAtTime(freq, at);
+    if (endFreq) o.frequency.exponentialRampToValueAtTime(endFreq, at + dur);
+    g.gain.setValueAtTime(0.0001, at);
+    g.gain.exponentialRampToValueAtTime(gain || 0.1, at + 0.02);
+    g.gain.exponentialRampToValueAtTime(0.0001, at + dur);
+    o.connect(g).connect(c.destination); o.start(at); o.stop(at + dur + 0.05);
+  }
+  const bell = (c, f, at, dur, gain) => {
+    tone(c, f, at, dur, "sine", gain);
+    tone(c, f * 2.01, at, dur * 0.75, "sine", (gain || 0.12) * 0.4);
+  };
+  const patterns = {
+    classic: { every: 2500, play(c, t) { bell(c, 880, t, 0.55, 0.14); bell(c, 660, t + 0.42, 0.7, 0.11); } },
+    chime: { every: 3000, play(c, t) { [523.25, 659.25, 783.99].forEach((f, i) => tone(c, f, t + i * 0.18, 0.65, "sine", 0.1)); } },
+    marimba: { every: 2200, play(c, t) { [784, 988, 1175, 988].forEach((f, i) => tone(c, f, t + i * 0.13, 0.24, "triangle", 0.13, f * 0.99)); } },
+    digital: { every: 2000, play(c, t) { [1200, 1200, 1600].forEach((f, i) => tone(c, f, t + i * 0.22, 0.14, "square", 0.045)); } },
+    soft: { every: 3200, play(c, t) { tone(c, 523.25, t, 0.9, "sine", 0.09); tone(c, 659.25, t + 0.28, 0.9, "sine", 0.07); } },
+    silent: { every: 0, play() {} }
+  };
+  function cycle() {
+    const c = ensure(); if (!c) return;
+    const p = patterns[choice()] || patterns.classic;
+    p.play(c, c.currentTime + 0.03);
+    if (running && p.every) timer = setTimeout(cycle, p.every);
+  }
+  function stop() {
+    running = false;
+    clearTimeout(timer); timer = null;
+    clearInterval(vib); vib = null;
+    try { if (navigator.vibrate) navigator.vibrate(0); } catch (e) {}
+  }
+  const unlock = () => { if (running) return; ensure(); };
+  document.addEventListener("pointerdown", unlock, { passive: true });
+  document.addEventListener("keydown", unlock);
+  return {
+    list: RINGTONES,
+    choice,
+    start() {
+      stop(); running = true; cycle();
+      try {
+        if (navigator.vibrate) {
+          navigator.vibrate([260, 140, 260]);
+          vib = setInterval(() => { try { navigator.vibrate([260, 140, 260]); } catch (e) {} }, 3200);
+        }
+      } catch (e) {}
+    },
+    stop,
+    preview(id) {
+      stop();
+      const p = patterns[id] || patterns.classic, c = ensure();
+      if (c) p.play(c, c.currentTime + 0.03);
+    },
+    playing: () => running
+  };
+})();
+window.REVISE_RING = RING;
+function setRingtone(id) {
+  const ok = RINGTONES.some(r => r.id === id) ? id : "classic";
+  try { localStorage.setItem(RING_KEY, ok); } catch (e) {}
+  return ok;
+}
 const dkey = t => { const d = new Date(t); return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0"); };
 const shuffle = a => { a = a.slice(); for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; };
 
@@ -309,14 +396,26 @@ function renderChat() {
   }
   box.replaceChildren(...turns.map(t => {
     const kids = [t.content];
+    if (t.web) kids.push(h("span", { class: "tag web-tag" }, "Web answer"));
+    if (t.webPending) kids.push(h("div", { class: "small muted web-status" }, "Searching the web…"));
+    if (t.sources && t.sources.length) {
+      const links = t.sources.map(s => {
+        const url = externalUrl(s.url);
+        return url ? h("a", { class: "search-link", href: url, target: "_blank", rel: "noopener noreferrer" }, s.title || new URL(url).hostname) : null;
+      }).filter(Boolean);
+      if (links.length) kids.push(h("div", { class: "search-wrap web-sources" }, h("span", { class: "small muted" }, "Sources: "), ...links));
+    }
     if (t.search) {
       kids.push(h("div", { class: "search-wrap" },
-        h("a", { class: "search-link", href: t.search, target: "_blank", rel: "noopener noreferrer" }, "Search this question on Google ↗")
+        h("a", { class: "search-link", href: t.search, target: "_blank", rel: "noopener noreferrer" }, t.sources && t.sources.length ? "Open these results on Google ↗" : "Search this question on Google ↗")
       ));
     }
     return h("div", { class: "bubble " + (t.role === "user" ? "me" : "bot") }, kids);
   }));
   box.scrollTop = box.scrollHeight;
+}
+function externalUrl(u) {
+  try { const x = new URL(String(u)); return /^https?:$/.test(x.protocol) ? x.href : ""; } catch (e) { return ""; }
 }
 function renderRelated(qs) {
   const box = $("#related"); if (!box) return;
@@ -332,8 +431,8 @@ function renderTutorStatus() {
   if (status) status.textContent = on ? "AI tutor · Gemini" : ai.status === "pending" ? "Built-in tutor · ready" : "Built-in tutor · works offline";
   if (count) { count.hidden = !n; count.textContent = n ? n.toLocaleString("en-IN") + " answers" : ""; }
   if (note) note.textContent = on
-    ? "AI answers in " + (S.lang === "Hindi" ? "Hindi" : S.lang === "Hinglish" ? "Hinglish" : "simple English") + ". If the AI cannot be reached, the built-in tutor answers instead."
-    : "Works without an API key, even offline. Ask about a topic, type maths, or use a starter above. The AI tutor can be switched on later for longer answers.";
+    ? "AI answers in " + (S.lang === "Hindi" ? "Hindi" : S.lang === "Hinglish" ? "Hinglish" : "simple English") + ". If the AI cannot be reached, the built-in tutor answers and searches the web when it is unsure."
+    : "Works without an API key, even offline. When the built-in bank is unsure, it searches the web automatically for an answer and sources.";
 }
 function localAnswer(q) {
   try {
@@ -342,6 +441,35 @@ function localAnswer(q) {
     return { text: (r && r.text) || "I could not answer that yet. Try rephrasing it.", related: (r && r.related) || [], search: (r && r.search) || "" };
   } catch (e) {
     return { text: "Something went wrong while answering. Reload the page and try again.", related: [], search: "" };
+  }
+}
+async function searchWeb(q) {
+  const res = await apiCall({ task: "search", q, lang: S.lang }, ctl && ctl.signal);
+  let j = null; try { j = await res.json(); } catch (e) {}
+  if (!j || !j.data) throw { code: "invalid_json" };
+  return j.data;
+}
+async function webFallback(q, bot) {
+  if (turns.indexOf(bot) < 0) return;
+  bot.webPending = true; renderChat();
+  ctl = new AbortController(); $("#stopBtn").hidden = false;
+  try {
+    const data = await searchWeb(q);
+    if (turns.indexOf(bot) < 0) return;
+    if (data && data.answer && Array.isArray(data.results) && data.results.length) {
+      bot.content = data.answer;
+      bot.web = true;
+      bot.sources = data.results.slice(0, 4);
+      bot.search = externalUrl(data.google) || "";
+    }
+  } catch (e) {
+    if (e && e.code === "cancelled") return;
+    /* Keep the built-in answer when the web search is unavailable. */
+  } finally {
+    bot.webPending = false;
+    ctl = null;
+    const stop = $("#stopBtn"); if (stop) stop.hidden = true;
+    if (turns.indexOf(bot) >= 0) renderChat();
   }
 }
 async function ask() {
@@ -365,12 +493,14 @@ async function ask() {
         renderRelated(res.related);
         const m = aiError(e);
         toast(m ? m + " Answered from the built-in tutor." : "AI unavailable. Answered from the built-in tutor.");
+        if (res.search) await webFallback(q, bot);
       }
     } else {
       await new Promise(r => setTimeout(r, 180));
       const res = localAnswer(q);
       bot.content = res.text; bot.search = res.search; botEl.textContent = res.text;
       renderRelated(res.related);
+      if (res.search) await webFallback(q, bot);
     }
   } finally {
     ctl = null; tutorBusy = false; $("#askBtn").disabled = false; $("#stopBtn").hidden = true;
@@ -478,6 +608,7 @@ function renderProgress() {
 function renderSettings() {
   $("#langSel").value = S.lang;
   $("#focusSel").value = String(S.focusMin || 25);
+  const ring = $("#ringSel"); if (ring) ring.value = RING.choice();
 }
 
 function renderAll() { renderSubjects(); renderToday(); renderTasks(); renderProgress(); renderSettings(); renderChat(); renderQuiz(); renderTimer(); }
@@ -513,6 +644,19 @@ function init() {
     S.focusMin = m; save();
     if (!T.started) { T.dur = T.left = m * 60000; renderTimer(); }
     else toast("The new focus length applies to your next session.");
+  });
+  $("#ringSel").addEventListener("change", e => {
+    const id = setRingtone(e.target.value);
+    RING.preview(id);
+    toast("Incoming call bell: " + (RINGTONES.find(r => r.id === id) || {}).name);
+  });
+  $("#ringTest").addEventListener("click", () => RING.preview(RING.choice()));
+  $("#editProfileBtn").addEventListener("click", () => {
+    location.hash = "chat";
+    setTimeout(() => {
+      if (window.REVISE_CHAT_PROFILE) window.REVISE_CHAT_PROFILE();
+      else toast("Sign in to chat first.");
+    }, 120);
   });
   let armed = false, armT;
   $("#wipeBtn").addEventListener("click", () => {

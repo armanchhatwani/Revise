@@ -17,10 +17,13 @@ services:
         sync: false
       - key: GEMINI_MODEL
         value: gemini-2.5-flash
-      # Optional: chat. Needs a free Upstash Redis database.
+      # Optional: chat. Create a Firebase project with Firestore and paste the
+      # service-account JSON (one line). Upstash below is the legacy fallback.
+      - key: FIREBASE_SERVICE_ACCOUNT
+        sync: false
+      - key: CHAT_SECRET
+        sync: false
       - key: UPSTASH_REDIS_REST_URL
         sync: false
       - key: UPSTASH_REDIS_REST_TOKEN
-        sync: false
-      - key: CHAT_SECRET
         sync: false
