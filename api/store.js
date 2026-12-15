@@ -197,15 +197,15 @@ async function createGroup(id, group, me) {
   if (useFirebase()) {
     const batch = db().batch();
     batch.create(db().doc("rooms/" + id), {
-      id, type: "group", name: group.name, owner: me, code: group.code,
-      ts: Date.now(), seq: 0, ev: 0, last: null, members: [me]
+      id, type: "group", name: group.name, bio: "", avatar: "", owner: me, code: group.code,
+      admins: [], ts: Date.now(), seq: 0, ev: 0, last: null, members: [me]
     });
     batch.set(db().doc("users/" + me + "/rooms/" + id), { id, peer: null, ts: Date.now() }, { merge: true });
     await batch.commit();
     return;
   }
   await rx([
-    ["SET", "room:" + id + ":meta", JSON.stringify({ id, type: "group", name: group.name, owner: me, code: group.code, ts: Date.now() })],
+    ["SET", "room:" + id + ":meta", JSON.stringify({ id, type: "group", name: group.name, bio: "", avatar: "", owner: me, code: group.code, admins: [], ts: Date.now() })],
     ["SADD", "room:" + id + ":members", me],
     ["SADD", "user:" + me + ":rooms", id]
   ]);
@@ -237,7 +237,12 @@ async function joinRoom(id, me) {
 async function leaveRoom(id, me) {
   if (useFirebase()) {
     const batch = db().batch();
-    batch.update(db().doc("rooms/" + id), { members: field().arrayRemove(me) });
+    const ref = db().doc("rooms/" + id);
+    const snap = await ref.get();
+    const d = snap.exists ? snap.data() : {};
+    const update = { members: field().arrayRemove(me) };
+    if (Array.isArray(d.admins) && d.admins.includes(me)) update.admins = field().arrayRemove(me);
+    batch.update(ref, update);
     batch.delete(db().doc("users/" + me + "/rooms/" + id));
     await batch.commit();
     return;
@@ -246,6 +251,150 @@ async function leaveRoom(id, me) {
     ["SREM", "room:" + id + ":members", me],
     ["SREM", "user:" + me + ":rooms", id]
   ]);
+  const raw = await r1("GET", "room:" + id + ":meta");
+  const meta = parse(raw);
+  if (meta && Array.isArray(meta.admins) && meta.admins.includes(me)) {
+    meta.admins = meta.admins.filter(x => x !== me);
+    await r1("SET", "room:" + id + ":meta", JSON.stringify(meta));
+  }
+}
+
+/* ---------- group profiles and admins ---------- */
+const groupAdmin = (room, me) => !!(room && (room.owner === me || (Array.isArray(room.admins) && room.admins.includes(me))));
+
+async function getRoom(id) {
+  if (typeof id !== "string" || !/^[dg]_[a-z0-9_~]{3,60}$/.test(id)) return null;
+  if (useFirebase()) {
+    const s = await db().doc("rooms/" + id).get();
+    return s.exists ? s.data() : null;
+  }
+  const meta = parse(await r1("GET", "room:" + id + ":meta"));
+  if (!meta) return null;
+  meta.members = (await r1("SMEMBERS", "room:" + id + ":members")) || [];
+  return meta;
+}
+
+async function updateGroupProfile(id, patch) {
+  if (useFirebase()) {
+    await db().doc("rooms/" + id).set(patch, { merge: true });
+    return;
+  }
+  const meta = parse(await r1("GET", "room:" + id + ":meta")) || {};
+  await r1("SET", "room:" + id + ":meta", JSON.stringify(Object.assign(meta, patch)));
+}
+
+async function addGroupMember(id, name) {
+  if (useFirebase()) {
+    return db().runTransaction(async tx => {
+      const ref = db().doc("rooms/" + id);
+      const snap = await tx.get(ref);
+      if (!snap.exists) return { error: "not_found" };
+      const d = snap.data();
+      const list = d.members || [];
+      if (list.includes(name)) return { error: "member_exists" };
+      if (list.length >= MAX_MEMBERS) return { error: "group_full" };
+      tx.update(ref, { members: field().arrayUnion(name) });
+      tx.set(db().doc("users/" + name + "/rooms/" + id), { id, peer: null, ts: Date.now() }, { merge: true });
+      return { ok: true };
+    });
+  }
+  if ((await r1("SISMEMBER", "room:" + id + ":members", name)) === 1) return { error: "member_exists" };
+  if ((await r1("SCARD", "room:" + id + ":members")) >= MAX_MEMBERS) return { error: "group_full" };
+  await rx([
+    ["SADD", "room:" + id + ":members", name],
+    ["SADD", "user:" + name + ":rooms", id]
+  ]);
+  return { ok: true };
+}
+
+async function removeGroupMember(id, name) {
+  if (useFirebase()) {
+    return db().runTransaction(async tx => {
+      const ref = db().doc("rooms/" + id);
+      const snap = await tx.get(ref);
+      if (!snap.exists) return { error: "not_found" };
+      if (!(snap.data().members || []).includes(name)) return { error: "not_member" };
+      tx.update(ref, { members: field().arrayRemove(name), admins: field().arrayRemove(name) });
+      tx.delete(db().doc("users/" + name + "/rooms/" + id));
+      return { ok: true };
+    });
+  }
+  if ((await r1("SISMEMBER", "room:" + id + ":members", name)) !== 1) return { error: "not_member" };
+  await rx([
+    ["SREM", "room:" + id + ":members", name],
+    ["SREM", "user:" + name + ":rooms", id]
+  ]);
+  const raw = await r1("GET", "room:" + id + ":meta");
+  const meta = parse(raw);
+  if (meta && Array.isArray(meta.admins) && meta.admins.includes(name)) {
+    meta.admins = meta.admins.filter(x => x !== name);
+    await r1("SET", "room:" + id + ":meta", JSON.stringify(meta));
+  }
+  return { ok: true };
+}
+
+async function setGroupAdmin(id, name, admin) {
+  if (useFirebase()) {
+    return db().runTransaction(async tx => {
+      const ref = db().doc("rooms/" + id);
+      const snap = await tx.get(ref);
+      if (!snap.exists) return { error: "not_found" };
+      const d = snap.data();
+      if (!(d.members || []).includes(name)) return { error: "not_member" };
+      if (d.owner === name) return { error: "owner_admin" };
+      tx.update(ref, { admins: admin ? field().arrayUnion(name) : field().arrayRemove(name) });
+      return { ok: true };
+    });
+  }
+  const meta = parse(await r1("GET", "room:" + id + ":meta"));
+  if (!meta) return { error: "not_found" };
+  if ((await r1("SISMEMBER", "room:" + id + ":members", name)) !== 1) return { error: "not_member" };
+  if (meta.owner === name) return { error: "owner_admin" };
+  const admins = Array.isArray(meta.admins) ? meta.admins : [];
+  meta.admins = admin ? [...new Set([...admins, name])] : admins.filter(x => x !== name);
+  await r1("SET", "room:" + id + ":meta", JSON.stringify(meta));
+  return { ok: true };
+}
+
+async function rotateGroupCode(id, oldCode, newCode) {
+  if (useFirebase()) {
+    const batch = db().batch();
+    batch.update(db().doc("rooms/" + id), { code: newCode });
+    if (oldCode) batch.delete(db().doc("invites/" + oldCode));
+    await batch.commit();
+    return;
+  }
+  const meta = parse(await r1("GET", "room:" + id + ":meta")) || {};
+  meta.code = newCode;
+  await r1("SET", "room:" + id + ":meta", JSON.stringify(meta));
+  if (oldCode) await r1("DEL", "code:" + oldCode);
+}
+
+async function deleteGroup(id) {
+  const room = await getRoom(id);
+  if (!room) return false;
+  const members = Array.isArray(room.members) ? room.members : (await membersOf(id));
+  if (useFirebase()) {
+    const batch = db().batch();
+    for (const m of members) batch.delete(db().doc("users/" + m + "/rooms/" + id));
+    if (room.code) batch.delete(db().doc("invites/" + room.code));
+    await batch.commit();
+    await db().recursiveDelete(db().doc("rooms/" + id));
+    return true;
+  }
+  const cmds = [["DEL", "room:" + id + ":meta"], ["DEL", "room:" + id + ":seq"], ["DEL", "room:" + id + ":msgs"], ["DEL", "room:" + id + ":events"], ["DEL", "room:" + id + ":members"]];
+  for (const m of members) cmds.push(["SREM", "user:" + m + ":rooms", id]);
+  if (room.code) cmds.push(["DEL", "code:" + room.code]);
+  await rx(cmds);
+  return true;
+}
+
+async function membersOf(id) {
+  if (useFirebase()) {
+    const s = await db().doc("rooms/" + id).get();
+    return s.exists ? (s.data().members || []) : [];
+  }
+  return (await r1("SMEMBERS", "room:" + id + ":members")) || [];
 }
 
 async function claimCode(code, roomId) {
@@ -275,15 +424,19 @@ async function roomList(me) {
       const s = snaps[i];
       if (!s.exists) return;
       const d = s.data(), dm = e.id[0] === "d";
+      const admin = !dm && groupAdmin(d, me);
       rooms.push({
         id: e.id,
         type: dm ? "dm" : "group",
         name: dm ? otherOf(e.id, me) : (d.name || "Group"),
         display: e.peer ? e.peer.display : undefined,
-        avatar: e.peer ? e.peer.avatar : "",
-        bio: e.peer ? e.peer.bio : "",
-        code: !dm && d.owner === me ? d.code : undefined,
+        avatar: dm ? (e.peer ? e.peer.avatar : "") : safeAvatar(d.avatar),
+        bio: dm ? (e.peer ? e.peer.bio : "") : String(d.bio || "").slice(0, 160),
+        code: admin ? d.code : undefined,
         owner: d.owner,
+        admins: dm ? undefined : (d.admins || []),
+        role: dm ? undefined : d.owner === me ? "owner" : admin ? "admin" : "member",
+        isAdmin: admin,
         seq: Number(d.seq) || 0,
         members: (d.members || []).length,
         last: d.last || null
@@ -305,11 +458,16 @@ async function roomList(me) {
   for (const id of ids) {
     const meta = parse(out[at++]) || {}, seq = Number(out[at++]) || 0, last = parse((out[at++] || [])[0]), count = Number(out[at++]) || 0;
     const peer = id[0] === "d" ? profileOf(parse(out[at++])) : null;
+    const dm = id[0] === "d";
+    const admin = !dm && groupAdmin(meta, me);
     rooms.push({
-      id, type: id[0] === "d" ? "dm" : "group",
-      name: id[0] === "d" ? otherOf(id, me) : (meta.name || "Group"),
-      display: peer ? peer.display : undefined, avatar: peer ? peer.avatar : "", bio: peer ? peer.bio : "",
-      code: id[0] === "g" && meta.owner === me ? meta.code : undefined, owner: meta.owner,
+      id, type: dm ? "dm" : "group",
+      name: dm ? otherOf(id, me) : (meta.name || "Group"),
+      display: peer ? peer.display : undefined,
+      avatar: dm ? (peer ? peer.avatar : "") : safeAvatar(meta.avatar),
+      bio: dm ? (peer ? peer.bio : "") : String(meta.bio || "").slice(0, 160),
+      code: admin ? meta.code : undefined, owner: meta.owner, admins: dm ? undefined : (meta.admins || []),
+      role: dm ? undefined : meta.owner === me ? "owner" : admin ? "admin" : "member", isAdmin: admin,
       seq, members: count,
       last: last ? { u: last.u, t: previewOf(last).slice(0, 80), ts: last.ts } : null
     });
@@ -503,6 +661,53 @@ async function getFile(id) {
   return parse(await r1("GET", "file:" + id));
 }
 
+/* ---------- push notifications ---------- */
+async function getSetting(key) {
+  if (useFirebase()) {
+    const s = await db().doc("meta/" + key).get();
+    return s.exists ? s.data() : null;
+  }
+  return parse(await r1("GET", "meta:" + key));
+}
+
+async function setSetting(key, value) {
+  if (useFirebase()) { await db().doc("meta/" + key).set(value, { merge: true }); return; }
+  const old = parse(await r1("GET", "meta:" + key)) || {};
+  await r1("SET", "meta:" + key, JSON.stringify(Object.assign(old, value)));
+}
+
+const subId = endpoint => crypto.createHash("sha256").update(String(endpoint)).digest("hex").slice(0, 32);
+
+async function savePushSub(user, sub) {
+  const id = subId(sub.endpoint);
+  const rec = { id, endpoint: sub.endpoint, keys: sub.keys, expirationTime: sub.expirationTime || null, ts: Date.now() };
+  if (useFirebase()) {
+    await db().doc("push/" + user + "/subs/" + id).set(rec);
+    return id;
+  }
+  await r1("HSET", "push:" + user, id, JSON.stringify(rec));
+  return id;
+}
+
+async function listPushSubs(user) {
+  if (useFirebase()) {
+    const q = await db().collection("push/" + user + "/subs").get();
+    return q.docs.map(d => Object.assign({ id: d.id }, d.data()));
+  }
+  const raw = (await r1("HGETALL", "push:" + user)) || [];
+  const out = [];
+  for (let i = 0; i + 1 < raw.length; i += 2) {
+    const rec = parse(raw[i + 1]);
+    if (rec && rec.endpoint) out.push(Object.assign({ id: raw[i] }, rec));
+  }
+  return out;
+}
+
+async function removePushSub(user, id) {
+  if (useFirebase()) { await db().doc("push/" + user + "/subs/" + id).delete(); return; }
+  await r1("HDEL", "push:" + user, id);
+}
+
 /* ---------- rate limits ---------- */
 async function limit(key, max, secs) {
   if (useFirebase()) {
@@ -526,11 +731,14 @@ async function limit(key, max, secs) {
 module.exports = {
   configured, mode, limit,
   getUser, createUser, saveUser, syncPeer,
-  roomCount, isMember, members, createDm, createGroup, joinRoom, leaveRoom,
+  roomCount, isMember, members, membersOf, createDm, createGroup, joinRoom, leaveRoom,
+  getRoom, groupAdmin, updateGroupProfile, addGroupMember, removeGroupMember,
+  setGroupAdmin, rotateGroupCode, deleteGroup,
   claimCode, resolveCode, roomList,
   addMessage, findMessage, putMessage, addEvent, refreshLast, pollRoom,
   pushSignal, listSignals,
   putFile, getFile,
+  getSetting, setSetting, savePushSub, listPushSubs, removePushSub,
   MAX_MEMBERS, MAX_ROOMS,
   _redis: { rx, r1 },
   _db: db

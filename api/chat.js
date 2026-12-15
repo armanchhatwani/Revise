@@ -10,6 +10,7 @@ const crypto = require("crypto");
 const { promisify } = require("util");
 const scrypt = promisify(crypto.scrypt);
 const STORE = require("./store.js");
+const PUSH = require("./push.js");
 
 const secret = () => process.env.CHAT_SECRET || "";
 const configured = () => STORE.configured() && secret().length >= 16;
@@ -44,6 +45,12 @@ const parse = s => { try { return JSON.parse(s); } catch (e) { return null; } };
 const MAX_ROOMS = 60;
 const KINDS = new Set(["text", "image", "video", "audio", "file"]);
 const KIND_LABEL = { image: "📷 Photo", video: "🎬 Video", audio: "🎤 Voice message", file: "📎 File" };
+function previewOf(m) {
+  if (!m) return "";
+  if (m.deleted) return "Message deleted";
+  if (m.kind && m.kind !== "text") return (KIND_LABEL[m.kind] || "📎 File") + (m.t ? ": " + m.t : "");
+  return String(m.t || "");
+}
 const BLOB_HOST = ".public.blob.vercel-storage.com";
 const MAX_ATTACH = 8 * 1024 * 1024;
 const SIGNS = new Set(["offer", "answer", "ice", "decline", "hangup"]);
@@ -173,6 +180,8 @@ A.joinGroup = async (b, me, res) => {
 
 A.leave = async (b, me, res) => {
   if (!(await isMember(b.room, me))) return fail(res, 403, "not_member");
+  const room = await STORE.getRoom(b.room);
+  if (room && room.type === "group" && room.owner === me) return fail(res, 400, "owner_leave");
   await STORE.leaveRoom(b.room, me);
   return res.status(200).json({ ok: true });
 };
@@ -180,6 +189,147 @@ A.leave = async (b, me, res) => {
 A.members = async (b, me, res) => {
   if (!(await isMember(b.room, me))) return fail(res, 403, "not_member");
   return res.status(200).json({ members: await STORE.members(b.room) });
+};
+
+async function groupFor(me, id) {
+  const room = await STORE.getRoom(String(id || ""));
+  if (!room || room.type !== "group") return { error: "not_group" };
+  if (!(room.members || []).includes(me)) return { error: "not_member" };
+  return { room };
+}
+function groupRoom(room, me) {
+  const admin = STORE.groupAdmin(room, me);
+  return {
+    id: room.id,
+    name: room.name || "Group",
+    bio: String(room.bio || "").slice(0, 160),
+    avatar: safeAvatar(room.avatar),
+    code: admin ? room.code : "",
+    owner: room.owner || "",
+    admins: Array.isArray(room.admins) ? room.admins : [],
+    memberCount: (room.members || []).length,
+    created: room.ts || 0
+  };
+}
+
+A.groupInfo = async (b, me, res) => {
+  const found = await groupFor(me, b.room);
+  if (found.error) return fail(res, found.error === "not_member" ? 403 : 400, found.error);
+  const room = found.room;
+  const people = await Promise.all((room.members || []).map(async name => {
+    const u = await STORE.getUser(name);
+    const p = publicProfile(u) || { name, display: name, bio: "", avatar: "" };
+    return Object.assign(p, { role: room.owner === name ? "owner" : (room.admins || []).includes(name) ? "admin" : "member" });
+  }));
+  const rank = p => p.role === "owner" ? 0 : p.role === "admin" ? 1 : 2;
+  people.sort((a, c) => rank(a) - rank(c) || String(a.name).localeCompare(String(c.name)));
+  return res.status(200).json({
+    room: groupRoom(room, me),
+    members: people,
+    canEdit: STORE.groupAdmin(room, me),
+    isOwner: room.owner === me,
+    canManageAdmins: room.owner === me
+  });
+};
+
+A.saveGroupProfile = async (b, me, res) => {
+  const found = await groupFor(me, b.room);
+  if (found.error) return fail(res, found.error === "not_member" ? 403 : 400, found.error);
+  const room = found.room;
+  if (!STORE.groupAdmin(room, me)) return fail(res, 403, "not_group_admin");
+  if (await limit("rl:gprofile:" + me, 30, 3600)) return fail(res, 429, "rate_limited");
+  const name = clip(b.name, 40);
+  if (name.length < 2) return fail(res, 400, "bad_group_name");
+  const bio = clip(b.bio, 160);
+  const avatar = b.avatar == null || b.avatar === "" ? "" : safeAvatar(b.avatar);
+  if (b.avatar && !avatar) return fail(res, 400, "bad_avatar");
+  await STORE.updateGroupProfile(room.id, { name, bio, avatar, updatedAt: Date.now() });
+  return res.status(200).json({ ok: true });
+};
+
+A.addGroupMember = async (b, me, res) => {
+  const found = await groupFor(me, b.room);
+  if (found.error) return fail(res, found.error === "not_member" ? 403 : 400, found.error);
+  if (!STORE.groupAdmin(found.room, me)) return fail(res, 403, "not_group_admin");
+  if (await limit("rl:gadd:" + me, 40, 3600)) return fail(res, 429, "rate_limited");
+  const name = clip(b.name, 20).toLowerCase();
+  if (!NAME.test(name)) return fail(res, 400, "bad_name");
+  if (!(await STORE.getUser(name))) return fail(res, 404, "no_user");
+  const r = await STORE.addGroupMember(found.room.id, name);
+  if (r && r.error) return fail(res, 400, r.error);
+  return res.status(200).json({ ok: true });
+};
+
+A.removeGroupMember = async (b, me, res) => {
+  const found = await groupFor(me, b.room);
+  if (found.error) return fail(res, found.error === "not_member" ? 403 : 400, found.error);
+  const room = found.room;
+  if (!STORE.groupAdmin(room, me)) return fail(res, 403, "not_group_admin");
+  const name = clip(b.name, 20).toLowerCase();
+  if (!NAME.test(name)) return fail(res, 400, "bad_name");
+  if (name === room.owner) return fail(res, 400, "cannot_remove_owner");
+  if (name === me) return fail(res, 400, "use_leave");
+  if ((room.admins || []).includes(name) && room.owner !== me) return fail(res, 403, "not_allowed");
+  if (await limit("rl:gremove:" + me, 40, 3600)) return fail(res, 429, "rate_limited");
+  const r = await STORE.removeGroupMember(room.id, name);
+  if (r && r.error) return fail(res, 400, r.error);
+  return res.status(200).json({ ok: true });
+};
+
+A.setGroupAdmin = async (b, me, res) => {
+  const found = await groupFor(me, b.room);
+  if (found.error) return fail(res, found.error === "not_member" ? 403 : 400, found.error);
+  const room = found.room;
+  if (room.owner !== me) return fail(res, 403, "not_group_owner");
+  const name = clip(b.name, 20).toLowerCase();
+  if (!NAME.test(name)) return fail(res, 400, "bad_name");
+  if (await limit("rl:gadmin:" + me, 60, 3600)) return fail(res, 429, "rate_limited");
+  const r = await STORE.setGroupAdmin(room.id, name, b.admin === true);
+  if (r && r.error) return fail(res, 400, r.error);
+  return res.status(200).json({ ok: true });
+};
+
+A.rotateGroupCode = async (b, me, res) => {
+  const found = await groupFor(me, b.room);
+  if (found.error) return fail(res, found.error === "not_member" ? 403 : 400, found.error);
+  const room = found.room;
+  if (!STORE.groupAdmin(room, me)) return fail(res, 403, "not_group_admin");
+  if (await limit("rl:gcode:" + me, 10, 3600)) return fail(res, 429, "rate_limited");
+  let code = null;
+  for (let i = 0; i < 8 && !code; i++) {
+    const c = code6();
+    if (await STORE.claimCode(c, room.id)) code = c;
+  }
+  if (!code) return fail(res, 500, "try_again");
+  await STORE.rotateGroupCode(room.id, room.code, code);
+  return res.status(200).json({ ok: true, code });
+};
+
+A.deleteGroup = async (b, me, res) => {
+  const found = await groupFor(me, b.room);
+  if (found.error) return fail(res, found.error === "not_member" ? 403 : 400, found.error);
+  const room = found.room;
+  if (room.owner !== me) return fail(res, 403, "not_group_owner");
+  await STORE.deleteGroup(room.id);
+  return res.status(200).json({ ok: true });
+};
+
+A.pushKey = async (b, me, res) => {
+  const key = await PUSH.publicKey();
+  if (!key) return fail(res, 503, "push_not_configured");
+  return res.status(200).json({ key });
+};
+
+A.pushSub = async (b, me, res) => {
+  if (await limit("rl:push:" + me, 120, 3600)) return fail(res, 429, "rate_limited");
+  try { await PUSH.subscribe(me, b.sub); }
+  catch (e) { return fail(res, 400, "bad_subscription"); }
+  return res.status(200).json({ ok: true });
+};
+
+A.pushUnsub = async (b, me, res) => {
+  try { await PUSH.unsubscribe(me, b.endpoint); } catch (e) {}
+  return res.status(200).json({ ok: true });
 };
 
 A.send = async (b, me, res) => {
@@ -202,6 +352,22 @@ A.send = async (b, me, res) => {
   const draft = { u: me, t, ts: Date.now() };
   if (kind !== "text") { draft.kind = kind; Object.assign(draft, att); }
   const msg = await STORE.addMessage(b.room, draft);
+  try {
+    const room = await STORE.getRoom(b.room);
+    if (room) {
+      const sender = await STORE.getUser(me);
+      const senderName = (publicProfile(sender) || { display: me }).display || me;
+      const preview = previewOf(msg).slice(0, 160);
+      const group = room.type === "group";
+      await PUSH.notifyUsers((room.members || []).filter(x => x !== me), {
+        title: group ? (room.name || "Group") : "@" + me,
+        body: group ? senderName + ": " + preview : preview,
+        tag: "room-" + b.room,
+        room: b.room,
+        ts: msg.ts
+      });
+    }
+  } catch (e) {}
   return res.status(200).json({ msg });
 };
 
@@ -277,6 +443,22 @@ A.signal = async (b, me, res) => {
     sig.candidate = cand;
   }
   await STORE.pushSignal(sig.to, sig);
+  if (type === "offer") {
+    try {
+      const sender = await STORE.getUser(me);
+      const senderName = (publicProfile(sender) || { display: me }).display || me;
+      await PUSH.notifyUsers([sig.to], {
+        title: "Incoming " + media + " call",
+        body: senderName + " (@" + me + ") is calling you on Revise Desk.",
+        tag: "call-" + callId,
+        call: true,
+        requireInteraction: true,
+        room,
+        callId,
+        ts: sig.ts
+      });
+    } catch (e) {}
+  }
   return res.status(200).json({ ok: true, id: sig.id });
 };
 
