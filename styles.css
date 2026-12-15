@@ -246,6 +246,7 @@ label.lbl { display: block; font-size: 12px; font-weight: 600; color: var(--mute
 .side-meta { display: grid; min-width: 0; line-height: 1.25; }
 .side-meta b { max-width: 150px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; }
 .side-actions .btn { flex: 1 1 auto; }
+.alert-btn { width: 100%; }
 .contact-search { position: relative; }
 .contact-search .in { min-height: 42px; padding-left: 36px; font-size: 14px; }
 .contact-search .sicon { position: absolute; left: 14px; top: 50%; width: 12px; height: 12px; margin-top: -8px; border: 2px solid var(--muted); border-radius: 50%; pointer-events: none; }
@@ -368,6 +369,36 @@ body.calling { overflow: hidden; }
 .profile-photo .row { align-items: center; }
 .profile-card textarea.in { min-height: 82px; padding: 10px 12px; resize: vertical; }
 .profile-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 2px; }
+
+/* ---------- Group info and admins ---------- */
+.group-card { width: min(560px, 100%); }
+.group-overview { display: flex; align-items: center; gap: 14px; padding: 2px 0; }
+.group-overview-meta { display: grid; gap: 2px; min-width: 0; }
+.group-overview-meta b { font-size: 1.08rem; overflow-wrap: anywhere; }
+.group-overview-meta .small { overflow-wrap: anywhere; }
+.group-edit { display: grid; gap: 6px; }
+.group-edit textarea.in { min-height: 58px; padding: 8px 10px; resize: vertical; }
+.group-code { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; padding: 10px 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--soft); }
+.group-code > div:first-child { display: grid; gap: 2px; }
+.group-code .code { font: 700 1.15rem var(--font-mono, monospace); letter-spacing: 0.22em; }
+.group-section { display: grid; gap: 8px; }
+.group-section h3 { margin: 2px 0 0; font-size: 1rem; }
+.member-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; max-height: 260px; overflow-y: auto; overscroll-behavior: contain; }
+.member-row { display: flex; align-items: center; gap: 8px; padding: 6px; border-radius: 10px; min-width: 0; }
+.member-row:hover { background: var(--soft); }
+.member-meta { flex: 1; min-width: 0; display: grid; line-height: 1.22; }
+.member-meta b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13.5px; }
+.member-role { flex: none; text-transform: capitalize; font-size: 11px; }
+.member-role.owner { background: var(--hi); color: #1c1a08; }
+.member-role.admin { background: var(--accent); color: var(--accent-ink); }
+.group-add { align-items: stretch; margin-top: 4px; }
+.group-add .in { flex: 1 1 150px; min-width: 0; }
+.group-actions { justify-content: space-between; flex-wrap: wrap; }
+@media (max-width: 480px) {
+  .group-code { align-items: flex-start; }
+  .member-row { flex-wrap: wrap; }
+  .member-meta { flex-basis: calc(100% - 48px); }
+}
 
 /* ---------- Tutor web results ---------- */
 .bubble .web-tag { display: inline-block; margin-left: 8px; vertical-align: middle; white-space: nowrap; background: var(--hi); color: #1c1a08; }

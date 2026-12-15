@@ -1,6 +1,6 @@
 {
   "name": "padhai-desk",
-  "version": "1.5.0",
+  "version": "1.6.0",
   "private": true,
   "description": "Study desk: focus timer, planner, built-in tutor, quizzes, streaks and XP",
   "main": "server.js",
@@ -11,7 +11,8 @@
   },
   "dependencies": {
     "@vercel/blob": "^2.9.0",
-    "firebase-admin": "^14.6.0"
+    "firebase-admin": "^14.6.0",
+    "web-push": "^3.6.7"
   },
   "engines": {
     "node": ">=22"

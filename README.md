@@ -84,14 +84,14 @@ Chat uses **Firebase Firestore** (free Spark plan) and a signing secret. Upstash
 4. If you already have chat data in Upstash, run the one-time migration locally:
    `UPSTASH_REDIS_REST_URL=… UPSTASH_REDIS_REST_TOKEN=… FIREBASE_SERVICE_ACCOUNT='…' npm run migrate:firebase`
    Use `--dry-run` first to see how much will be copied.
-5. Redeploy. The Chat tab then supports accounts, direct messages, groups with a 6-character invite code, contact search, a private chat with yourself, editing or deleting the messages you sent, and an editable chat profile (photo, display name and short bio).
+5. Redeploy. The Chat tab then supports accounts, direct messages, groups with a 6-character invite code, contact search, a private chat with yourself, editing or deleting the messages you sent, an editable chat profile (photo, display name and short bio), and group profiles with owner/admin controls: the owner and admins can change the group name, photo and description, add or remove members, promote or demote admins, rotate the invite code, and the owner can delete the group.
 
 Without these variables the Chat tab shows "Chat is not available yet"; everything else keeps working. For a local emulator run, set `FIRESTORE_EMULATOR_HOST=127.0.0.1:8080` and `FIREBASE_PROJECT_ID=demo-padhai` instead of a service account.
 
 ### Chat storage and free limits
 
 - Firestore Spark includes **1 GiB stored, 50K reads/day, 20K writes/day and 20K deletes/day**. Quotas reset daily. Firestore does not pause or archive an idle project the way Upstash archives free databases after 30 quiet days.
-- The browser polls less often when Firestore is active (6 s messages, 30–90 s chat list, 8 s call signals) because Firestore bills per document read. The server reports the active backend in `GET /api/chat`.
+- The browser polls less often when Firestore is active (6 s messages, 30–90 s chat list, 8 s call signals while the tab is visible) because Firestore bills per document read. Incoming call checks continue on every tab, so a call can ring while you are reading the tutor or the planner. The server reports the active backend in `GET /api/chat`.
 - Everything is read and written by the server with the Admin SDK; the browser never talks to Firestore. Keep Firestore rules closed to clients — the service account bypasses them.
 - Optional cleanup: in the Firebase console open **Firestore → TTL** and add policies on the `expireAt` timestamp field for collection group `items` (call signals), collection group `chunks` (attachment parts), and collections `files` and `rate`. Firestore only expires real timestamp fields, so these documents also carry a numeric `expiresAt` that the code checks directly.
 - Upstash is no longer needed once the migration is verified. Remove its variables afterwards; nothing is deleted from Upstash by the migration script.
@@ -100,13 +100,23 @@ Without these variables the Chat tab shows "Chat is not available yet"; everythi
 
 **Attachments (images, voice notes, short videos and files):** these work as soon as chat is set up, with no extra service. Small files are kept in Firestore in 500 KB chunks and served by `/api/file` for 30 days (profile photos are kept for 180 days). For larger files or a permanent CDN, create a free **public** Blob store in Vercel under **Storage → Blob** and connect it to the project: Vercel adds `BLOB_READ_WRITE_TOKEN` automatically and new uploads go to Blob instead. Redeploy after connecting it. Files are limited to **3 MB** so they fit inside Vercel's function request limit — that is enough for photos, a 2-minute voice note or a short video clip. Large images are compressed in the browser before upload, and profile photos are cropped to a square. Calls do not need Blob.
 
-**Voice and video calls:** these are 1-to-1 WebRTC calls available from a direct message. The two browsers exchange offers, answers and ICE candidates through the chat API; audio and video go directly between the browsers, not through the server. Calls ring only while both people have the app open on the Chat tab. No account or extra service is needed. A STUN server is used, but there is no TURN relay, so calls can fail on very strict school or mobile networks. Group calls are not supported.
+**Voice and video calls:** these are 1-to-1 WebRTC calls available from a direct message. The two browsers exchange offers, answers and ICE candidates through the chat API; audio and video go directly between the browsers, not through the server. Calls ring inside the app whenever a tab is open, and an incoming-call push notification can ring the device when the app is in the background or the screen is locked. No account or extra service is needed. A STUN server is used, but there is no TURN relay, so calls can fail on very strict school or mobile networks. Group calls are not supported.
 
-**Incoming call bell:** choose Classic, Chime, Marimba, Digital, Soft or Silent in Settings. The choice is saved in this browser, applies to voice and video calls, and can be previewed with **Play bell**. Keep the tab open to receive calls.
+**Incoming call bell:** choose Classic, Chime, Marimba, Digital, Soft or Silent in Settings. The choice is saved in this browser, applies to voice and video calls, and can be previewed with **Play bell**. Enable notifications as well to receive calls when the app is not open.
+
+### Notifications and alarms
+
+Open **Settings → Notifications & alarms** and tap **Enable notifications**. The chat list also shows an **Enable message alerts** button until this browser is registered. After permission is granted the browser receives a Web Push subscription, so a new message can show a notification with its text, the sender's name and the group name even when the app is in the background or the screen is locked. Incoming call offers send a high-priority push with a longer vibration pattern. Focus-timer alarms ring in the app and use a notification when the browser allows it.
+
+- No extra environment variables are needed. VAPID keys are generated once by the server and kept in the server-only Firestore document `meta/push`; set `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY` and `VAPID_SUBJECT` only if you want to manage them yourself.
+- Notifications require HTTPS (or localhost). On iPhone and iPad, web push generally works only after **Add to Home Screen**; Android Chrome, desktop Chrome, Edge and Firefox work directly.
+- The notification sound, vibration and lock-screen display are controlled by the operating system and the browser's site settings. Do not disturb mode can silence them.
+- A completely powered-off phone cannot run a browser or service worker, so no web app can alert on it. Messages and calls can alert while the app is closed but the phone is on, if the browser allows background push.
+- The **Test alert** button confirms that permission and display work. If it is silent, check the site's notification permission and the device volume.
 
 The site's security headers allow camera and microphone for the app itself (`camera=(self), microphone=(self)`); photos, voice notes and videos are allowed from the same site and from the Blob CDN.
 
-**Before opening chat to students:** there are no moderation tools yet (no report or block button, no way to remove a user). Messages are stored in Firestore, not end-to-end encrypted. Share it with people you know and keep an eye on it.
+**Before opening chat to students:** group owners and admins can now remove members and edit the group, but there is still no report or block button and no site-wide moderation. Messages are stored in Firestore, not end-to-end encrypted. Share it with people you know and keep an eye on it.
 
 ## What the tutor can do
 
@@ -135,7 +145,7 @@ What is a noun?
 | `tutor-kb.js`, `tutor-concepts.js` | The question-and-answer bank |
 | `bank.js`, `facts1.js`, `facts2.js`, `facts3.js` | Quiz question bank (shared with the tutor) |
 | `api/ai.js` | Optional Gemini proxy (tutor, task splitting, quiz writing) and keyless web search for unsure answers. Server-side key, input limits, per-IP rate limit |
-| `api/chat.js`, `api/store.js`, `chat.js` | Optional chat: accounts, profiles and avatars, direct messages, groups, media messages, ringtones and WebRTC call signalling |
+| `api/chat.js`, `api/store.js`, `api/push.js`, `chat.js` | Optional chat: accounts, profiles and avatars, direct messages, groups with admin controls, media messages, ringtones, Web Push notifications and WebRTC call signalling |
 | `api/upload.js`, `api/file.js` | Authenticated attachment uploads, plus the Firestore fallback that serves small files |
 | `scripts/migrate-upstash-to-firestore.js` | One-time copy of chat data from Upstash Redis to Firestore |
 | `server.js` | Zero-dependency Node server used by Render; serves the site and the API routes |

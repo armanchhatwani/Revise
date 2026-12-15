@@ -108,6 +108,76 @@ function setRingtone(id) {
   try { localStorage.setItem(RING_KEY, ok); } catch (e) {}
   return ok;
 }
+
+/* ---------- browser notifications ---------- */
+const NOTIFY = (() => {
+  const AC = window.AudioContext || window.webkitAudioContext;
+  let ctx = null;
+  const supported = () => typeof Notification !== "undefined";
+  const permission = () => supported() ? Notification.permission : "unsupported";
+  function ensure() {
+    if (!AC) return null;
+    if (!ctx) ctx = new AC();
+    if (ctx.state === "suspended") ctx.resume().catch(() => {});
+    return ctx;
+  }
+  function tone(at, freq, dur, gain, type) {
+    const c = ensure(); if (!c) return;
+    const o = c.createOscillator(), g = c.createGain();
+    o.type = type || "sine"; o.frequency.setValueAtTime(freq, at);
+    g.gain.setValueAtTime(0.0001, at);
+    g.gain.exponentialRampToValueAtTime(gain || 0.12, at + 0.02);
+    g.gain.exponentialRampToValueAtTime(0.0001, at + dur);
+    o.connect(g).connect(c.destination); o.start(at); o.stop(at + dur + 0.05);
+  }
+  function beep(kind) {
+    const c = ensure(); if (!c) return;
+    const t = c.currentTime + 0.02;
+    if (kind === "alarm") {
+      [0, 0.5, 1, 1.5, 2, 2.5].forEach((d, i) => {
+        tone(t + d, i % 2 ? 880 : 1180, 0.35, 0.16, "square");
+        tone(t + d, i % 2 ? 660 : 1480, 0.28, 0.06, "sine");
+      });
+    } else {
+      tone(t, 880, 0.12, 0.07, "sine");
+      tone(t + 0.18, 1180, 0.16, 0.07, "sine");
+    }
+  }
+  async function request() {
+    if (!supported()) return "unsupported";
+    try { return await Notification.requestPermission(); }
+    catch (e) { return "denied"; }
+  }
+  async function show(title, body, opts) {
+    if (!supported() || Notification.permission !== "granted") return false;
+    opts = opts || {};
+    const options = {
+      body: String(body || ""), icon: "icon-192.png", badge: "icon-192.png",
+      data: opts.data || {}, vibrate: opts.vibrate || [180, 80, 180],
+      silent: false, requireInteraction: !!opts.requireInteraction
+    };
+    if (opts.tag) { options.tag = opts.tag; options.renotify = true; }
+    try {
+      if ("serviceWorker" in navigator) {
+        const reg = await navigator.serviceWorker.ready;
+        await reg.showNotification(title, options);
+        return true;
+      }
+    } catch (e) {}
+    try { new Notification(title, options); return true; } catch (e) { return false; }
+  }
+  const statusText = () => {
+    if (!supported()) return "This browser does not support notifications. Timer and call sounds still play while the app is open.";
+    if (Notification.permission === "granted") return "Notifications are on. Message previews and call alerts can appear while the app is in the background or the screen is locked.";
+    if (Notification.permission === "denied") return "Notifications are blocked for this site. Allow them in your browser's site settings, then reload.";
+    return "Notifications are off. Tap Enable notifications so messages and calls can alert you in the background.";
+  };
+  document.addEventListener("pointerdown", () => { if (ctx) ensure(); }, { passive: true });
+  document.addEventListener("keydown", () => { if (ctx) ensure(); });
+  return { supported, permission, request, show, beep, statusText };
+})();
+window.REVISE_NOTIFY = NOTIFY;
+
 const dkey = t => { const d = new Date(t); return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0"); };
 const shuffle = a => { a = a.slice(); for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; };
 
@@ -288,7 +358,11 @@ function beep() {
   } catch (e) {}
 }
 function completeSession() {
-  const min = Math.round(T.dur / 60000); beep();
+  const min = Math.round(T.dur / 60000), subj = T.subject || "General";
+  beep(); NOTIFY.beep("alarm");
+  NOTIFY.show("Focus session complete", min + " minutes of " + subj + " logged. +" + min + " XP", {
+    tag: "focus-done", data: { url: "./#today" }, requireInteraction: true
+  });
   recordSession(min); toast("Session done: " + min + " min logged, +" + min + " XP"); resetTimer();
 }
 function finishEarly() {
@@ -605,10 +679,19 @@ function renderProgress() {
   $("#badges").replaceChildren(...BADGES.map(b => h("div", { class: "badge " + (S.badges[b.id] ? "on" : "off") }, h("b", {}, b.name), h("span", { class: "small muted" }, b.desc + (S.badges[b.id] ? " · earned" : "")))));
 }
 
+function renderNotifySettings() {
+  const state = $("#notifyState"), btn = $("#notifyBtn");
+  if (state) state.textContent = NOTIFY.statusText();
+  if (btn) {
+    const p = NOTIFY.permission();
+    btn.disabled = p === "unsupported" || p === "denied";
+    btn.textContent = p === "granted" ? "Notifications on" : p === "denied" ? "Blocked by browser" : "Enable notifications";
+  }
+}
 function renderSettings() {
-  $("#langSel").value = S.lang;
   $("#focusSel").value = String(S.focusMin || 25);
   const ring = $("#ringSel"); if (ring) ring.value = RING.choice();
+  renderNotifySettings();
 }
 
 function renderAll() { renderSubjects(); renderToday(); renderTasks(); renderProgress(); renderSettings(); renderChat(); renderQuiz(); renderTimer(); }
@@ -638,7 +721,6 @@ function init() {
   $("#makeQuiz").addEventListener("click", makeQuiz);
   $("#quizTopic").addEventListener("keydown", e => { if (e.key === "Enter") makeQuiz(); });
   $("#practiceBtn").addEventListener("click", practice);
-  $("#langSel").addEventListener("change", e => { S.lang = e.target.value; save(); });
   $("#focusSel").addEventListener("change", e => {
     const m = Number(e.target.value) || 25;
     S.focusMin = m; save();
@@ -651,6 +733,27 @@ function init() {
     toast("Incoming call bell: " + (RINGTONES.find(r => r.id === id) || {}).name);
   });
   $("#ringTest").addEventListener("click", () => RING.preview(RING.choice()));
+  async function enableNotifications() {
+    const p = await NOTIFY.request();
+    renderNotifySettings();
+    if (p !== "granted") {
+      toast(p === "denied" ? "Notifications are blocked. Allow them in your browser's site settings." : "Notifications were not enabled.");
+      return;
+    }
+    NOTIFY.beep("message");
+    let push = false;
+    if (window.REVISE_CHAT_PUSH) {
+      try { push = await window.REVISE_CHAT_PUSH(); } catch (e) { push = false; }
+    }
+    toast(push ? "Alerts on. Messages, calls and focus timers can now notify you." : "Timer and call alerts on. Sign in to chat to get message notifications.");
+  }
+  $("#notifyBtn").addEventListener("click", enableNotifications);
+  $("#notifyTest").addEventListener("click", async () => {
+    if (NOTIFY.permission() !== "granted") { await enableNotifications(); return; }
+    NOTIFY.beep("message");
+    const ok = await NOTIFY.show("Revise Desk test alert", "Messages, calls and focus timers will look like this. Check your phone's sound and notification settings.", { tag: "test-alert" });
+    toast(ok ? "Test alert sent." : "Could not show a notification. Check browser permission.");
+  });
   $("#editProfileBtn").addEventListener("click", () => {
     location.hash = "chat";
     setTimeout(() => {

@@ -13,7 +13,9 @@
     rooms: [], cur: null, msgs: new Map(), seen: {},
     mode: "signin", panel: "", busy: false, sending: false, attach: null, rec: null, emoji: false,
     search: "", edit: null, menu: 0, menuBelow: false, delConfirm: 0, ev: {},
-    profileOpen: false, pending: null, avatarBusy: false, backend: ""
+    profileOpen: false, pending: null, avatarBusy: false, backend: "",
+    groupOpen: false, groupInfo: null, groupDraft: null, groupBusy: false, groupAvatarBusy: false,
+    groupConfirm: "", groupNew: "", pushOn: false, pushBusy: false, pendingRoom: ""
   };
   let pollT = null, listT = null, sigT = null;
 
@@ -36,13 +38,28 @@
     upload_failed: "The upload failed. Try again.", bad_call: "The call could not connect.",
     not_owner: "You can only change your own messages.", not_found: "That message is no longer there.",
     deleted: "That message was already deleted.", bad_message: "That message could not be changed.",
-    bad_avatar: "That profile photo could not be saved. Try a smaller image."
+    bad_avatar: "That profile photo could not be saved. Try a smaller image.",
+    not_group: "That group is no longer available.", not_group_admin: "Only a group admin can do that.",
+    not_group_owner: "Only the group owner can do that.", owner_leave: "The owner cannot leave. Delete the group or make someone else the owner first.",
+    member_exists: "That person is already in the group.", cannot_remove_owner: "The group owner cannot be removed.",
+    use_leave: "Use Leave group to remove yourself.", not_allowed: "Only the group owner can change another admin.",
+    owner_admin: "The owner is always an admin.", bad_subscription: "This browser could not register for notifications.",
+    push_not_configured: "Notifications are not available on this site right now."
   };
   const say = e => toast(ERR[e && e.code] || "Something went wrong. Try again.");
 
   try { const t = JSON.parse(localStorage.getItem(TOKEN_KEY) || "null"); if (t && t.token) { C.token = t.token; C.name = t.name; } } catch (e) {}
   C.profile = { name: C.name, display: C.name, bio: "", avatar: "" };
   try { C.seen = JSON.parse(localStorage.getItem(SEEN_KEY) || "{}") || {}; } catch (e) {}
+  try {
+    const params = new URLSearchParams(location.search);
+    if (params.get("room")) C.pendingRoom = params.get("room");
+    if (params.has("room")) {
+      params.delete("room");
+      const q = params.toString();
+      history.replaceState(null, "", location.pathname + (q ? "?" + q : "") + location.hash);
+    }
+  } catch (e) {}
   const saveSeen = () => { try { localStorage.setItem(SEEN_KEY, JSON.stringify(C.seen)); } catch (e) {} };
 
   async function request(path, body) {
@@ -64,10 +81,13 @@
     C.profile = j.profile || { name: j.name, display: j.name, bio: "", avatar: "" };
     try { localStorage.setItem(TOKEN_KEY, JSON.stringify({ token: j.token, name: j.name })); } catch (e) {}
     C.rooms = []; C.cur = null; C.msgs = new Map(); C.panel = ""; C.search = ""; C.edit = null; C.menu = 0; C.delConfirm = 0; C.ev = {}; C.profileOpen = false; C.pending = null;
-    refreshRooms().then(startTimers); refreshProfile(); render();
+    C.groupOpen = false; C.groupInfo = null; C.groupDraft = null; C.groupConfirm = ""; C.groupNew = "";
+    refreshRooms().then(() => { startTimers(); return openPendingRoom(); }).catch(() => {}); refreshProfile(); syncPush().catch(() => {}); render();
   }
   function signOut(expired) {
-    C.token = ""; C.name = ""; C.profile = { name: "", display: "", bio: "", avatar: "" }; C.rooms = []; C.cur = null; C.msgs = new Map(); C.panel = ""; C.search = ""; C.edit = null; C.menu = 0; C.delConfirm = 0; C.ev = {}; C.profileOpen = false; C.pending = null; stopTimers();
+    stopPush().catch(() => {});
+    C.token = ""; C.name = ""; C.profile = { name: "", display: "", bio: "", avatar: "" }; C.rooms = []; C.cur = null; C.msgs = new Map(); C.panel = ""; C.search = ""; C.edit = null; C.menu = 0; C.delConfirm = 0; C.ev = {}; C.profileOpen = false; C.pending = null;
+    C.groupOpen = false; C.groupInfo = null; C.groupDraft = null; C.groupConfirm = ""; C.groupNew = ""; C.pushOn = false;
     try { localStorage.removeItem(TOKEN_KEY); } catch (e) {}
     if (CALL.state !== "idle" || CALL.incoming) endCall({ notify: false, silent: true });
     if (expired) toast("Please sign in again."); render(); updateDot();
@@ -76,9 +96,28 @@
   /* ---------- data ---------- */
   async function refreshRooms() {
     if (!C.token) return;
+    const before = new Map(C.rooms.map(r => [r.id, r]));
     try { C.rooms = (await api({ action: "rooms" })).rooms || []; } catch (e) { return; }
+    if (before.size) notifyRoomChanges(before);
     if (C.cur && !C.rooms.some(r => r.id === C.cur)) C.cur = null;
     updateDot(); if (view()) renderList(); renderHead();
+  }
+  function notifyRoomChanges(before) {
+    if (!C.token) return;
+    for (const r of C.rooms) {
+      const old = before.get(r.id);
+      if (!old || !r.last || Number(r.seq) <= Number(old.seq) || r.last.u === C.name) continue;
+      if (r.id === C.cur && view() && !document.hidden) continue;
+      const who = r.type === "group" ? (r.last.u || "Someone") : (r.display || r.name || "Someone");
+      const title = r.type === "group" ? (r.name || "Group") : "New message from @" + who;
+      const body = r.type === "group" ? who + ": " + (r.last.t || "") : (r.last.t || "");
+      if (document.hidden) {
+        if (!C.pushOn) NOTIFY.show(title, body, { tag: "room-" + r.id, data: { url: "./#chat", room: r.id } });
+      } else {
+        toast(title + ": " + String(r.last.t || "").slice(0, 90));
+        NOTIFY.beep("message");
+      }
+    }
   }
   async function refreshProfile() {
     if (!C.token) return;
@@ -135,16 +174,75 @@
     const list = () => { if (!document.hidden) refreshRooms(); listT = setTimeout(list, listMs()); };
     const sig = async () => {
       const busy = CALL.state !== "idle" || !!CALL.incoming;
-      if ((view() || busy) && !document.hidden) await pollSignals();
-      sigT = setTimeout(sig, sigMs(busy));
+      /* Calls must ring even when the user is reading the tutor or planner. */
+      if (!document.hidden) await pollSignals();
+      sigT = setTimeout(sig, busy ? (fast ? 1200 : 2500) : sigMs(false));
     };
     pollT = setTimeout(loop, msgMs); listT = setTimeout(list, fast ? 8000 : 15000); sigT = setTimeout(sig, fast ? 1200 : 1500);
   }
   function stopTimers() { clearTimeout(pollT); clearTimeout(listT); clearTimeout(sigT); }
 
+  /* ---------- web push ---------- */
+  const b64ToBytes = value => {
+    const pad = "=".repeat((4 - value.length % 4) % 4);
+    const raw = atob((value + pad).replace(/-/g, "+").replace(/_/g, "/"));
+    return Uint8Array.from(raw, c => c.charCodeAt(0));
+  };
+  async function pushRegistration() {
+    if (!("serviceWorker" in navigator) || !("PushManager" in window)) return null;
+    try { return await navigator.serviceWorker.ready; } catch (e) { return null; }
+  }
+  async function syncPush() {
+    if (!C.token || !("Notification" in window) || Notification.permission !== "granted") { C.pushOn = false; return false; }
+    const reg = await pushRegistration();
+    if (!reg) { C.pushOn = false; return false; }
+    try {
+      let sub = await reg.pushManager.getSubscription();
+      if (!sub) {
+        const j = await api({ action: "pushKey" });
+        if (!j.key) return false;
+        sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64ToBytes(j.key) });
+      }
+      const raw = sub.toJSON();
+      await api({ action: "pushSub", sub: { endpoint: raw.endpoint, keys: raw.keys, expirationTime: raw.expirationTime || null } });
+      C.pushOn = true;
+      return true;
+    } catch (e) { C.pushOn = false; return false; }
+  }
+  async function stopPush() {
+    const token = C.token; if (!token) return;
+    const reg = await pushRegistration();
+    if (!reg) return;
+    try {
+      const sub = await reg.pushManager.getSubscription();
+      if (!sub) return;
+      const endpoint = sub.endpoint;
+      await fetch(API, { method: "POST", headers: { "Content-Type": "application/json", Authorization: "Bearer " + token }, body: JSON.stringify({ action: "pushUnsub", endpoint }) }).catch(() => {});
+      await sub.unsubscribe().catch(() => {});
+    } catch (e) {}
+  }
+  async function enablePush() {
+    if (!C.token) { toast("Sign in to chat first, then enable message alerts."); return false; }
+    if (!("Notification" in window) || !("PushManager" in window)) { toast("This browser does not support background notifications."); return false; }
+    if (Notification.permission === "denied") { toast("Notifications are blocked. Allow them in your browser's site settings."); return false; }
+    if (Notification.permission !== "granted") {
+      let p = "denied";
+      try { p = await Notification.requestPermission(); } catch (e) {}
+      if (p !== "granted") { toast("Notifications were not enabled."); return false; }
+    }
+    try {
+      const ok = await syncPush();
+      if (ok && view()) render();
+      toast(ok ? "Message, call and timer alerts are on." : "Could not turn on background alerts for this browser.");
+      return ok;
+    } catch (e) { toast(ERR.bad_subscription); return false; }
+  }
+
   async function openRoom(id) {
     if (id !== C.cur) { clearAttachment(); C.emoji = false; }
-    C.cur = id; C.msgs = new Map(); C.panel = ""; C.search = ""; C.edit = null; C.menu = 0; C.delConfirm = 0; render();
+    C.cur = id; C.msgs = new Map(); C.panel = ""; C.search = ""; C.edit = null; C.menu = 0; C.delConfirm = 0;
+    C.profileOpen = false; C.pending = null; C.groupOpen = false; C.groupInfo = null; C.groupDraft = null; C.groupConfirm = "";
+    render();
     try {
       const j = await api({ action: "poll", room: id, since: 0 });
       if (C.cur !== id) return;
@@ -153,6 +251,14 @@
       renderMsgs(true); markSeen();
     } catch (e) { say(e); }
     const t = $("#chatIn"); if (t && matchMedia("(min-width: 900px)").matches) t.focus();
+  }
+  async function openPendingRoom() {
+    const id = C.pendingRoom; if (!id || !C.token) return;
+    C.pendingRoom = "";
+    if (!C.rooms.some(r => r.id === id)) { await refreshRooms(); }
+    if (!C.rooms.some(r => r.id === id)) return;
+    if (location.hash !== "#chat") location.hash = "chat";
+    await openRoom(id);
   }
 
   /* ---------- actions ---------- */
@@ -455,6 +561,7 @@
   }
   function openProfile() {
     if (!C.token) { toast("Sign in to chat first."); return; }
+    C.groupOpen = false; C.groupInfo = null; C.groupDraft = null;
     C.pending = { display: C.profile.display || C.profile.name || C.name, bio: C.profile.bio || "", avatar: C.profile.avatar || "" };
     C.profileOpen = true; C.panel = ""; C.menu = 0; render();
     setTimeout(() => { const el = $("#profileName"); if (el) el.focus(); }, 40);
@@ -499,6 +606,196 @@
         h("div", { class: "profile-actions" },
           h("button", { class: "btn ghost", type: "button", onclick: closeProfile }, "Cancel"),
           h("button", { class: "btn", type: "submit" }, "Save profile"))));
+  }
+
+  /* ---------- group info and admins ---------- */
+  async function loadGroupInfo() {
+    const id = C.cur; if (!id) return;
+    C.groupBusy = true; render();
+    try {
+      const j = await api({ action: "groupInfo", room: id });
+      if (C.cur !== id || !C.groupOpen) return;
+      C.groupInfo = j;
+      C.groupDraft = { name: j.room.name || "", bio: j.room.bio || "", avatar: j.room.avatar || "" };
+    } catch (e) {
+      say(e); C.groupOpen = false; C.groupInfo = null; C.groupDraft = null;
+    } finally {
+      C.groupBusy = false;
+      if (C.groupOpen) render();
+    }
+  }
+  function openGroupInfo() {
+    const r = C.rooms.find(x => x.id === C.cur);
+    if (!r || r.type !== "group") return;
+    C.profileOpen = false; C.pending = null;
+    C.groupOpen = true; C.groupInfo = null; C.groupDraft = null; C.groupConfirm = ""; C.groupNew = "";
+    render(); loadGroupInfo();
+  }
+  function closeGroupInfo() {
+    C.groupOpen = false; C.groupInfo = null; C.groupDraft = null; C.groupConfirm = ""; C.groupNew = "";
+    C.groupBusy = false; C.groupAvatarBusy = false; render();
+  }
+  async function groupAvatarPicked(input) {
+    const file = input.files && input.files[0]; input.value = "";
+    if (!file || !C.groupDraft) return;
+    if (!/^image\//.test(file.type)) { toast("Choose a JPG, PNG or WebP photo."); return; }
+    C.groupAvatarBusy = true; render();
+    try {
+      const small = await squareAvatar(file);
+      const up = await upload({ name: small.name, type: small.type, size: small.size, data: await file64(small), persist: true });
+      if (!C.groupDraft) return;
+      C.groupDraft.avatar = up.url;
+      toast("Group photo uploaded. Tap Save group profile.");
+    } catch (er) { say(er); }
+    finally { C.groupAvatarBusy = false; render(); }
+  }
+  async function saveGroup(e) {
+    e.preventDefault();
+    if (!C.groupInfo || !C.groupDraft) return;
+    const name = String(C.groupDraft.name || "").trim();
+    if (name.length < 2) { toast(ERR.bad_group_name); return; }
+    C.groupBusy = true; render();
+    try {
+      await api({ action: "saveGroupProfile", room: C.cur, name, bio: C.groupDraft.bio || "", avatar: C.groupDraft.avatar || "" });
+      await refreshRooms();
+      await loadGroupInfo();
+      toast("Group profile updated.");
+    } catch (er) { say(er); C.groupBusy = false; render(); }
+  }
+  async function addGroupMember(e) {
+    e.preventDefault();
+    const inp = $("#groupAddName"); const name = normName(inp && inp.value);
+    if (!NAME_RE.test(name)) { toast(ERR.bad_name); return; }
+    C.groupBusy = true; render();
+    try {
+      await api({ action: "addGroupMember", room: C.cur, name });
+      C.groupNew = "";
+      await loadGroupInfo();
+      toast("@" + name + " was added to the group.");
+    } catch (er) { say(er); C.groupBusy = false; render(); }
+  }
+  async function removeGroupMember(name) {
+    if (C.groupConfirm !== name) {
+      C.groupConfirm = name; render();
+      setTimeout(() => { if (C.groupConfirm === name) { C.groupConfirm = ""; render(); } }, 4000);
+      return;
+    }
+    C.groupConfirm = ""; C.groupBusy = true; render();
+    try {
+      await api({ action: "removeGroupMember", room: C.cur, name });
+      await refreshRooms();
+      await loadGroupInfo();
+      toast("@" + name + " was removed from the group.");
+    } catch (er) { say(er); C.groupBusy = false; render(); }
+  }
+  async function toggleGroupAdmin(name, admin) {
+    C.groupBusy = true; render();
+    try {
+      await api({ action: "setGroupAdmin", room: C.cur, name, admin });
+      await loadGroupInfo();
+      toast(admin ? "@" + name + " is now an admin." : "@" + name + " is no longer an admin.");
+    } catch (er) { say(er); C.groupBusy = false; render(); }
+  }
+  async function rotateGroupInvite() {
+    C.groupBusy = true; render();
+    try {
+      const j = await api({ action: "rotateGroupCode", room: C.cur });
+      if (C.groupInfo) C.groupInfo.room.code = j.code;
+      await refreshRooms();
+      await loadGroupInfo();
+      toast("New invite code: " + j.code);
+    } catch (er) { say(er); C.groupBusy = false; render(); }
+  }
+  async function copyGroupCode() {
+    const code = C.groupInfo && C.groupInfo.room && C.groupInfo.room.code;
+    if (!code) return;
+    try { await navigator.clipboard.writeText(code); toast("Invite code copied."); }
+    catch (e) { toast("Invite code: " + code); }
+  }
+  async function leaveCurrentGroup() {
+    if (C.groupConfirm !== "__leave") {
+      C.groupConfirm = "__leave"; render();
+      setTimeout(() => { if (C.groupConfirm === "__leave") { C.groupConfirm = ""; render(); } }, 4000);
+      return;
+    }
+    C.groupConfirm = ""; C.groupBusy = true; render();
+    try {
+      await api({ action: "leave", room: C.cur });
+      C.groupOpen = false; C.groupInfo = null; C.cur = null;
+      await refreshRooms(); render(); toast("You left the group.");
+    } catch (er) { say(er); C.groupBusy = false; render(); }
+  }
+  async function deleteCurrentGroup() {
+    if (C.groupConfirm !== "__delete") {
+      C.groupConfirm = "__delete"; render();
+      setTimeout(() => { if (C.groupConfirm === "__delete") { C.groupConfirm = ""; render(); } }, 4000);
+      return;
+    }
+    C.groupConfirm = ""; C.groupBusy = true; render();
+    try {
+      await api({ action: "deleteGroup", room: C.cur });
+      C.groupOpen = false; C.groupInfo = null; C.groupDraft = null; C.cur = null;
+      await refreshRooms(); render(); toast("Group deleted.");
+    } catch (er) { say(er); C.groupBusy = false; render(); }
+  }
+  function groupModal() {
+    const info = C.groupInfo, d = C.groupDraft || {};
+    const file = h("input", { type: "file", accept: "image/jpeg,image/png,image/webp,image/gif", style: "display:none", onchange: e => groupAvatarPicked(e.target) });
+    const head = h("div", { class: "profile-head" },
+      h("h2", { id: "groupTitle" }, "Group info"),
+      h("button", { class: "iconbtn", type: "button", title: "Close", "aria-label": "Close group info", onclick: closeGroupInfo }, "✕"));
+    if (!info) {
+      return h("div", { class: "profile-overlay", role: "dialog", "aria-modal": "true", "aria-labelledby": "groupTitle", onclick: e => { if (e.target === e.currentTarget) closeGroupInfo(); } },
+        h("div", { class: "profile-card" }, head, h("p", { class: "muted" }, C.groupBusy ? "Loading group…" : "Group details are not available.")));
+    }
+    const canEdit = !!info.canEdit, owner = !!info.isOwner;
+    const shared = h("div", { class: "group-overview" },
+      avatar(d.avatar, d.name || info.room.name, "xl"),
+      h("div", { class: "group-overview-meta" },
+        h("b", {}, d.name || info.room.name),
+        h("span", { class: "small muted" }, info.room.memberCount + " member" + (info.room.memberCount === 1 ? "" : "s") + (owner ? " · you own this group" : canEdit ? " · you are an admin" : " · group")),
+        h("span", { class: "small muted" }, String(info.room.bio || ""))));
+    const profileFields = canEdit ? h("div", { class: "group-edit" },
+      h("label", { class: "lbl", for: "groupName" }, "Group name"),
+      h("input", { class: "in", id: "groupName", maxlength: "40", value: d.name || "", oninput: e => { d.name = e.target.value; } }),
+      h("label", { class: "lbl", for: "groupBio" }, "Description"),
+      h("textarea", { class: "in", id: "groupBio", rows: "2", maxlength: "160", placeholder: "What is this group for?", oninput: e => { d.bio = e.target.value; } }, d.bio || ""),
+      h("div", { class: "row" },
+        h("button", { class: "btn ghost sm", type: "button", disabled: C.groupAvatarBusy, onclick: () => file.click() }, C.groupAvatarBusy ? "Uploading…" : "Change group photo"),
+        d.avatar ? h("button", { class: "linkbtn danger", type: "button", onclick: () => { d.avatar = ""; render(); } }, "Remove photo") : null),
+      file) : null;
+
+    const codeRow = info.room.code ? h("div", { class: "group-code" },
+      h("div", {}, h("span", { class: "small muted" }, "Invite code"), h("b", { class: "code" }, info.room.code)),
+      h("div", { class: "row" },
+        h("button", { class: "btn ghost sm", type: "button", onclick: copyGroupCode }, "Copy"),
+        canEdit ? h("button", { class: "btn ghost sm", type: "button", disabled: C.groupBusy, onclick: rotateGroupInvite }, "New code") : null)) : null;
+
+    const memberRows = (info.members || []).map(p => {
+      const canRemove = p.role !== "owner" && p.name !== C.name && (owner || (canEdit && p.role === "member"));
+      const canRole = info.canManageAdmins && p.role !== "owner";
+      return h("li", { class: "member-row" },
+        avatar(p.avatar, p.name, "sm"),
+        h("span", { class: "member-meta" }, h("b", {}, p.display || p.name), h("span", { class: "small muted" }, "@" + p.name)),
+        h("span", { class: "tag member-role " + p.role }, p.role),
+        canRole ? h("button", { class: "linkbtn", type: "button", disabled: C.groupBusy, onclick: () => toggleGroupAdmin(p.name, p.role !== "admin") }, p.role === "admin" ? "Remove admin" : "Make admin") : null,
+        canRemove ? h("button", { class: "linkbtn danger", type: "button", disabled: C.groupBusy, onclick: () => removeGroupMember(p.name) }, C.groupConfirm === p.name ? "Confirm remove" : "Remove") : null);
+    });
+
+    const addForm = canEdit ? h("form", { class: "row group-add", onsubmit: addGroupMember },
+      h("input", { class: "in", id: "groupAddName", placeholder: "Add by username", maxlength: "20", autocomplete: "off", autocapitalize: "none", spellcheck: "false", value: C.groupNew || "", oninput: e => { C.groupNew = e.target.value; } }),
+      h("button", { class: "btn sm", type: "submit", disabled: C.groupBusy }, "Add member")) : null;
+
+    return h("div", { class: "profile-overlay", role: "dialog", "aria-modal": "true", "aria-labelledby": "groupTitle", onclick: e => { if (e.target === e.currentTarget) closeGroupInfo(); } },
+      h("div", { class: "profile-card group-card" }, head, shared,
+        canEdit ? h("form", { onsubmit: saveGroup }, profileFields,
+          h("div", { class: "profile-actions" }, h("button", { class: "btn sm", type: "submit", disabled: C.groupBusy }, C.groupBusy ? "Saving…" : "Save group profile"))) : null,
+        codeRow,
+        h("div", { class: "group-section" }, h("h3", {}, "Members"), h("ul", { class: "member-list" }, memberRows), addForm),
+        h("div", { class: "profile-actions group-actions" },
+          h("button", { class: "btn ghost", type: "button", onclick: closeGroupInfo }, "Close"),
+          owner ? h("button", { class: "btn ghost danger", type: "button", disabled: C.groupBusy, onclick: deleteCurrentGroup }, C.groupConfirm === "__delete" ? "Tap again to delete" : "Delete group") :
+            h("button", { class: "btn ghost danger", type: "button", disabled: C.groupBusy, onclick: leaveCurrentGroup }, C.groupConfirm === "__leave" ? "Tap again to leave" : "Leave group"))));
   }
 
   /* ---------- WebRTC calls ---------- */
@@ -759,6 +1056,7 @@
           h("button", { class: "btn sm", type: "button", onclick: () => { C.panel = "dm"; render(); $("#panelIn").focus(); } }, "New contact"),
           h("button", { class: "btn ghost sm", type: "button", onclick: () => { C.panel = "new"; render(); $("#panelIn").focus(); } }, "New group"),
           h("button", { class: "btn ghost sm", type: "button", onclick: () => { C.panel = "join"; render(); $("#panelIn").focus(); } }, "Join group")),
+        !C.pushOn ? h("button", { class: "btn ghost sm alert-btn", type: "button", onclick: () => enablePush() }, "🔔 Enable message alerts") : null,
         panel, h("ul", { class: "list roomlist", id: "roomList" })),
       h("section", { class: "chat-main", "aria-label": "Conversation" },
         h("div", { class: "main-top", id: "mainTop" }),
@@ -781,7 +1079,7 @@
                 if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); }
               } }),
             h("button", { class: "btn", id: "chatSend", type: "submit" }, C.edit ? "Save" : "Send")))));
-    root.replaceChildren(...[shell, C.profileOpen ? profileModal() : null].filter(Boolean));
+    root.replaceChildren(...[shell, C.profileOpen ? profileModal() : null, C.groupOpen ? groupModal() : null].filter(Boolean));
     if (C.edit) { const t = $("#chatIn"); if (t) t.value = C.edit.draft || ""; }
     renderList(); renderHead(); renderMsgs(true);
     renderEditBar(); renderAttachBar(); renderEmoji(); renderMic(); updateSendLabel();
@@ -800,7 +1098,7 @@
       return;
     }
     const items = rooms.map(r => { const n = r.id === C.cur ? 0 : unread(r);
-      const av = r.type === "dm" ? avatar(r.avatar, r.name) : h("span", { class: "av", "aria-hidden": "true" }, "#");
+      const av = avatar(r.avatar, r.name);
       return h("li", {}, h("button", { class: "room" + (r.id === C.cur ? " on" : ""), type: "button", onclick: () => openRoom(r.id) },
         av,
         h("span", { class: "rt" }, h("b", {}, labelOf(r)), h("span", { class: "small muted rl" }, r.last ? (r.last.u === C.name ? "You: " : (r.type === "group" ? r.last.u + ": " : "")) + r.last.t : r.type === "group" ? r.members + " members" : r.name === C.name ? "Message yourself" : "Say hi")),
@@ -815,16 +1113,16 @@
     $(".chat-shell") && $(".chat-shell").classList.toggle("open", !!r);
     if (!r) { t.replaceChildren(h("span", { class: "muted" }, "Pick a chat on the left, or start a new one.")); return; }
     const self = r.type === "dm" && r.name === C.name;
-    const sub = r.type === "group" ? (r.code ? "Invite code " + r.code + " · " : "") + r.members + " members" :
+    const sub = r.type === "group" ? (r.code ? "Invite code " + r.code + " · " : "") + r.members + " members" + (r.role === "owner" ? " · owner" : r.role === "admin" ? " · admin" : "") :
       self ? "Message yourself" :
       (r.display && r.display !== r.name ? "@" + r.name : "Direct message") + (r.bio ? " · " + r.bio : "");
     t.replaceChildren(...[h("button", { class: "btn ghost sm backbtn", type: "button", onclick: () => { C.cur = null; C.edit = null; C.menu = 0; render(); } }, "‹ Chats"),
-      r.type === "dm" ? avatar(r.avatar, r.name, "sm") : null,
+      avatar(r.avatar, r.name, "sm"),
       h("div", { class: "ttl" }, h("b", {}, labelOf(r)), h("span", { class: "small muted", id: "chatInfo" }, sub)),
       r.type === "dm" && !self ? h("button", { class: "iconbtn callicon", type: "button", title: "Voice call", "aria-label": "Voice call", onclick: () => startCall("audio") }, "📞") : null,
       r.type === "dm" && !self ? h("button", { class: "iconbtn callicon", type: "button", title: "Video call", "aria-label": "Video call", onclick: () => startCall("video") }, "🎥") : null,
-      r.type === "group" ? h("button", { class: "linkbtn", type: "button", onclick: showMembers }, "Members") : null,
-      h("button", { class: "linkbtn danger", type: "button", id: "leaveBtn", onclick: leave }, "Leave")].filter(Boolean));
+      r.type === "group" ? h("button", { class: "btn ghost sm", type: "button", onclick: openGroupInfo }, "Group info") : null,
+      r.type === "group" && r.role === "owner" ? null : h("button", { class: "linkbtn danger", type: "button", id: "leaveBtn", onclick: leave }, "Leave")].filter(Boolean));
   }
   function mediaNode(m) {
     const url = safeBlob(m.url);
@@ -880,10 +1178,25 @@
     if (C.ok) {
       try { const r = await fetch(UPLOAD); const j = r.ok ? await r.json() : null; C.upload = !!(j && j.ok); } catch (e) { C.upload = false; }
     } else { C.upload = false; }
-    render(); if (C.ok && C.token) { await refreshRooms(); refreshProfile(); startTimers(); }
+    render(); if (C.ok && C.token) { await refreshRooms(); refreshProfile(); startTimers(); syncPush().catch(() => {}); openPendingRoom(); }
   }
   window.addEventListener("hashchange", () => { if (view() && C.token) { refreshRooms(); poll(); pollSignals(); } });
-  document.addEventListener("visibilitychange", () => { if (!document.hidden && C.token) { if (view()) { refreshRooms(); poll(); } pollSignals(); } });
+  document.addEventListener("visibilitychange", () => { if (!document.hidden && C.token) { refreshRooms(); if (view()) poll(); pollSignals(); openPendingRoom(); } });
+  if ("serviceWorker" in navigator) {
+    navigator.serviceWorker.addEventListener("message", e => {
+      const data = e.data || {};
+      if (data.type === "revise-push") {
+        if (C.token) { refreshRooms(); if (view()) poll(); pollSignals(); }
+        return;
+      }
+      if (data.type === "revise-open-room" && C.token) {
+        if (data.room) C.pendingRoom = data.room;
+        if (location.hash !== "#chat") location.hash = "chat";
+        openPendingRoom();
+        pollSignals();
+      }
+    });
+  }
   document.addEventListener("click", e => {
     const el = e.target instanceof Element ? e.target : null;
     if (C.menu && el && !el.closest(".msg-menu") && !el.closest("[data-msg-more]")) { C.menu = 0; C.delConfirm = 0; renderMsgs(); }
@@ -891,8 +1204,14 @@
     const p = $("#emojiPop");
     if (p && el && !p.contains(el) && !el.closest("[data-emoji]")) { C.emoji = false; renderEmoji(); }
   });
-  document.addEventListener("keydown", e => { if (e.key === "Escape" && C.profileOpen) closeProfile(); });
+  document.addEventListener("keydown", e => {
+    if (e.key !== "Escape") return;
+    if (C.groupOpen) closeGroupInfo();
+    else if (C.profileOpen) closeProfile();
+  });
   window.REVISE_CHAT_PROFILE = openProfile;
+  window.REVISE_CHAT_PUSH = enablePush;
+  window.REVISE_CHAT_GROUP = openGroupInfo;
   window.addEventListener("pagehide", () => { if (CALL.state !== "idle" || CALL.incoming) endCall({ notify: true, silent: true }); });
   init();
 })();

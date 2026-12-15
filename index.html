@@ -206,12 +206,20 @@
           <article class="card" aria-labelledby="h-prefs">
             <h2 id="h-prefs">Study preferences</h2>
             <div class="grid2 even">
-              <div><label class="lbl" for="langSel">Tutor and quiz language</label>
-                <select class="in" id="langSel"><option value="English">English</option><option value="Hinglish">Hinglish</option><option value="Hindi">हिन्दी</option></select></div>
               <div><label class="lbl" for="focusSel">Default focus session</label>
                 <select class="in" id="focusSel"><option value="15">15 minutes</option><option value="25">25 minutes</option><option value="45">45 minutes</option><option value="60">60 minutes</option></select></div>
             </div>
-            <p class="small muted" style="margin-top:14px">Language changes how the tutor and quizzes answer. The focus length is used the next time you start a session.</p>
+            <p class="small muted" style="margin-top:14px">The focus length is used the next time you start a session.</p>
+          </article>
+          <article class="card" aria-labelledby="h-alerts">
+            <h2 id="h-alerts">Notifications & alarms</h2>
+            <p class="small muted">Get an alert with the message text when someone messages you, a ringing alert for incoming calls, and an alarm when a focus session ends. Notifications work in the background and on a locked screen when your browser or installed app allows them.</p>
+            <div class="row" style="margin-top:12px">
+              <button class="btn" id="notifyBtn" type="button">Enable notifications</button>
+              <button class="btn ghost" id="notifyTest" type="button">Test alert</button>
+            </div>
+            <p class="small muted" style="margin-top:10px" id="notifyState">Checking notification permission…</p>
+            <p class="small muted" style="margin-top:4px">A phone that is completely powered off cannot run any app or browser. While the screen is locked or the app is in the background, your phone shows the notification and its sound according to your device settings.</p>
           </article>
           <article class="card" aria-labelledby="h-calls">
             <h2 id="h-calls">Calls & ringtone</h2>
@@ -227,7 +235,7 @@
                 </select></div>
               <div class="row" style="align-items:flex-end"><button class="btn ghost" id="ringTest" type="button">Play bell</button></div>
             </div>
-            <p class="small muted" style="margin-top:14px">Pick the sound for incoming voice and video calls. A call still appears on screen when the bell is silent. Keep this tab open to receive calls.</p>
+            <p class="small muted" style="margin-top:14px">Pick the sound for incoming voice and video calls. A call still appears on screen when the bell is silent. Keep the app open for a live call; notifications let you know about a call when the app is in the background.</p>
           </article>
           <article class="card" aria-labelledby="h-profile">
             <h2 id="h-profile">Chat profile</h2>
@@ -242,7 +250,7 @@
           </article>
           <article class="card" aria-labelledby="h-about">
             <h2 id="h-about">About</h2>
-            <p><b>Revise Desk</b> · version 1.5.0</p>
+            <p><b>Revise Desk</b> · version 1.6.0</p>
             <p class="small muted" style="margin-top:4px">Focus timer, planner, tutor, quizzes, progress and class chat in one study desk.</p>
           </article>
         </div>

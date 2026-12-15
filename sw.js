@@ -1,7 +1,7 @@
 /* Padhai Desk service worker: network first, falls back to cache so the app opens offline. Never touches /api. */
 /* Paths are relative so the same file works at a domain root (Render, Vercel)
    and in a subfolder (GitHub Pages project sites such as /padhai-desk/). */
-const CACHE = "padhai-v14";
+const CACHE = "padhai-v15";
 const SHELL = ["./", "./index.html", "./styles.css", "./app.js", "./bank.js", "./chat.js", "./facts1.js", "./facts2.js", "./facts3.js", "./tutor-kb.js", "./tutor-concepts.js", "./tutor-extra.js", "./tutor.js", "./manifest.webmanifest", "./icon.svg"];
 const SHELL_REQUESTS = SHELL.map(p => new Request(new URL(p, self.location).href, { cache: "reload" }));
 const OFFLINE = new URL("./index.html", self.location).href;
@@ -20,4 +20,68 @@ self.addEventListener("fetch", e => {
       return r;
     }).catch(() => caches.match(e.request).then(m => m || caches.match(OFFLINE)))
   );
+});
+
+/* ---------- notifications and web push ---------- */
+function notificationData(data) {
+  const d = data || {};
+  const room = d.room ? encodeURIComponent(String(d.room)) : "";
+  return {
+    url: new URL((room ? "?room=" + room : "") + "#chat", self.registration.scope).href,
+    room: d.room || "",
+    call: !!d.call,
+    tag: d.tag || ""
+  };
+}
+async function showPush(payload) {
+  const data = payload || {};
+  const meta = notificationData(data);
+  const options = {
+    body: String(data.body || ""),
+    icon: new URL("./icon-192.png", self.registration.scope).href,
+    badge: new URL("./icon-192.png", self.registration.scope).href,
+    tag: String(data.tag || meta.tag || "revise-message"),
+    renotify: true,
+    data: meta,
+    vibrate: data.call ? [600, 200, 600, 200, 600] : [180, 80, 180],
+    requireInteraction: !!data.call || !!data.requireInteraction,
+    silent: false
+  };
+  return self.registration.showNotification(String(data.title || "Revise Desk"), options);
+}
+self.addEventListener("push", e => {
+  let data = {};
+  try { data = e.data ? e.data.json() : {}; } catch (err) { data = { body: e.data ? e.data.text() : "" }; }
+  e.waitUntil((async () => {
+    let windows = [];
+    try { windows = await self.clients.matchAll({ type: "window", includeUncontrolled: true }); } catch (err) {}
+    const visible = windows.filter(c => c.visibilityState === "visible");
+    /* A visible app already updates and rings. Tell it about the push so it can
+       refresh immediately, and let the OS notification open it when hidden. */
+    for (const client of windows) {
+      try { client.postMessage({ type: "revise-push", payload: data }); } catch (err) {}
+    }
+    if (visible.length) return;
+    await showPush(data);
+  })());
+});
+self.addEventListener("notificationclick", e => {
+  e.notification.close();
+  const data = e.notification.data || {};
+  let target = data.room ? "?room=" + encodeURIComponent(data.room) + "#chat" : (data.url || "#chat");
+  try { target = new URL(target, self.registration.scope).href; } catch (err) { target = new URL("#chat", self.registration.scope).href; }
+  e.waitUntil((async () => {
+    let windows = [];
+    try { windows = await self.clients.matchAll({ type: "window", includeUncontrolled: true }); } catch (err) {}
+    for (const client of windows) {
+      try {
+        if (client.url.startsWith(self.registration.scope)) {
+          await client.focus();
+          try { client.postMessage({ type: "revise-open-room", room: data.room || "", call: !!data.call }); } catch (err) {}
+          return;
+        }
+      } catch (err) {}
+    }
+    if (self.clients.openWindow) await self.clients.openWindow(target);
+  })());
 });
