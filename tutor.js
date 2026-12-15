@@ -292,7 +292,7 @@
       u[0] * v[2] + u[1] * v[1] + u[2] * v[0]
     ];
   }
-  function parsePolynomial(src) {
+  function parsePolynomial(src, variable) {
     const s = src.replace(/\s+/g, "");
     let i = 0;
     const peek = () => s[i];
@@ -310,7 +310,7 @@
         i++;
         return v;
       }
-      if (peek() === "x") {
+      if (peek() === variable) {
         i++;
         if (peek() === "^") {
           i++;
@@ -342,7 +342,7 @@
     }
     function startsValue() {
       const c = peek();
-      return c === "(" || c === "x" || (c >= "0" && c <= "9") || c === ".";
+      return c === "(" || c === variable || (c >= "0" && c <= "9") || c === ".";
     }
     function parseProduct() {
       let v = parseUnary();
@@ -373,65 +373,69 @@
     if (i !== s.length) throw new Error("trailing");
     return v;
   }
-  function equationText(s) { return s.replace(/\s+/g, "").replace(/\*/g, ""); }
+  function equationText(s) { return s.replace(/\s+/g, "").replace(/\*/g, "×"); }
 
-  function solveEquation(L, R, original) {
+  function solveEquation(L, R, original, v) {
     let A, B;
-    try { A = parsePolynomial(L); B = parsePolynomial(R); } catch (e) { return null; }
+    try { A = parsePolynomial(L, v); B = parsePolynomial(R, v); } catch (e) { return null; }
     const a = A[2] - B[2], b = A[1] - B[1], c = A[0] - B[0];
     const head = "Equation: " + equationText(original) + "\n\n";
     if (Math.abs(a) < 1e-12) {
       if (Math.abs(b) < 1e-12) {
         return {
-          text: head + "The x terms cancel out. " +
-            (Math.abs(c) < 1e-12 ? "The equation is true for every value of x, so it has infinitely many solutions." : "This gives a false statement, so the equation has no solution."),
+          text: head + "The " + v + " terms cancel out. " +
+            (Math.abs(c) < 1e-12 ? "The equation is true for every value of " + v + ", so it has infinitely many solutions." : "This gives a false statement, so the equation has no solution."),
           related: []
         };
       }
       const rhs = -c, x = rhs / b;
       const xText = isInt(x) ? String(x) : fmt(x, 5);
+      const left = b < 0 ? -b : b, right = b < 0 ? -rhs : rhs;
       return {
         text: head +
-          "Step 1: Move the x terms to one side and the numbers to the other.\n" +
-          "This gives " + fmt(b) + "x = " + fmt(rhs) + ".\n" +
-          "Step 2: Divide both sides by " + fmt(b) + ".\n" +
-          "Answer: x = " + xText + "\n\n" +
-          "Check: put x = " + xText + " back into the original equation and both sides match.",
+          "Step 1: Move the " + v + " terms to one side and the numbers to the other.\n" +
+          "This gives " + fmt(left) + v + " = " + fmt(right) + ".\n" +
+          "Step 2: Divide both sides by " + fmt(left) + ".\n" +
+          "Answer: " + v + " = " + xText + "\n\n" +
+          "Check: put " + v + " = " + xText + " back into the original equation and both sides match.",
         related: []
       };
     }
     const d = b * b - 4 * a * c;
-    const qHead = head + "For ax^2 + bx + c = 0: a = " + fmt(a) + ", b = " + fmt(b) + ", c = " + fmt(c) + ".\n";
+    const qHead = head + "Rewrite it as A" + v + "^2 + B" + v + " + C = 0, where A = " + fmt(a) + ", B = " + fmt(b) + ", C = " + fmt(c) + ".\n";
     if (d < -1e-9) {
-      return { text: qHead + "The discriminant b^2 - 4ac = " + fmt(d) + ", which is negative.\nAnswer: there are no real roots.", related: [] };
+      return { text: qHead + "The discriminant B^2 - 4AC = " + fmt(d) + ", which is negative.\nAnswer: there are no real roots.", related: [] };
     }
     const sq = Math.sqrt(Math.max(0, d));
     const x1 = (-b + sq) / (2 * a), x2 = (-b - sq) / (2 * a);
     if (Math.abs(d) < 1e-9) {
-      return { text: qHead + "The discriminant is 0, so there is one repeated root.\nAnswer: x = " + fmt(x1, 5) + ".", related: [] };
+      return { text: qHead + "The discriminant is 0, so there is one repeated root.\nAnswer: " + v + " = " + fmt(x1, 5) + ".", related: [] };
     }
     return {
-      text: qHead + "Discriminant b^2 - 4ac = " + fmt(d) + ".\n" +
-        "Use x = (-b ± √d) / 2a.\n" +
-        "Answer: x = " + fmt(x1, 5) + " or x = " + fmt(x2, 5) + ".",
+      text: qHead + "Discriminant B^2 - 4AC = " + fmt(d) + ".\n" +
+        "Use " + v + " = (-B ± √(B^2 - 4AC)) / 2A.\n" +
+        "Answer: " + v + " = " + fmt(x1, 5) + " or " + v + " = " + fmt(x2, 5) + ".",
       related: []
     };
   }
 
   function tryEquation(s) {
+    if (/\b\d+(?:\.\d+)?\s*(?:kg|mg|cm|mm|km|ml|kl|ft|inch|inches|metres?|meters?|kilometres?|kilometers?|grams?|litres?|liters?|seconds?|minutes?|hours?)\b/i.test(s)) return null;
     let t = s.replace(/\b(?:solve|find|calculate|evaluate|compute)\b/g, " ")
-      .replace(/\bfor\s+x\b/g, " ")
+      .replace(/\bfor\s+[a-z]\b/g, " ")
       .replace(/\b(?:if|then|given|where|equation|eq)\b/g, " ")
       .replace(/[:;,]/g, " ")
+      .replace(/[a-z]{2,}/g, " ")
       .replace(/\s+/g, " ").trim();
     t = t.replace(/\s+/g, "").replace(/[?.!]+$/g, "");
     if (!t.includes("=")) return null;
     const parts = t.split("=");
     if (parts.length !== 2) return null;
-    if (!/x/.test(t) || /[a-wyz]/.test(t)) return null;
+    const vars = [...new Set(t.replace(/[^a-z]/g, "").split(""))];
+    if (vars.length !== 1) return null;
     const L = parts[0], R = parts[1];
     if (!L || !R) return null;
-    return solveEquation(L, R, t);
+    return solveEquation(L, R, t, vars[0]);
   }
 
   /* ---------- units ---------- */
@@ -466,8 +470,11 @@
     const s = q.toLowerCase().replace(/,/g, " ");
     let n, from, to;
     const m = s.match(/(?:convert\s+)?(\d+(?:\.\d+)?)\s*([a-z]+)\s+(?:to|into|in)\s+([a-z]+)/);
+    const mEq = !m && s.match(/^\s*(\d+(?:\.\d+)?)\s*([a-z]+)\s*=\s*(\d+(?:\.\d+)?)\s*([a-z]+)\s*[?.]?\s*$/);
     if (m) {
       n = Number(m[1]); from = m[2]; to = m[3];
+    } else if (mEq) {
+      n = Number(mEq[1]); from = mEq[2]; to = mEq[4];
     } else {
       const m2 = s.match(/how many\s+([a-z]+)\s+(?:are\s+)?(?:in|to)\s+(\d+(?:\.\d+)?)\s+([a-z]+)/);
       if (!m2) return null;
@@ -788,6 +795,9 @@
   function googleSearch(q) {
     return "https://www.google.com/search?q=" + encodeURIComponent(q);
   }
+  function looksLikeEquation(s) {
+    return /[=]/.test(s) && /[0-9a-z]/i.test(s) && /[+\-*/^]|(?:^|[^a-z])[a-z](?:[^a-z]|$)/i.test(s);
+  }
   function answer(q) {
     const text = clean(q);
     if (!text) return { text: "Type a question and I will try to answer it.", related: [] };
@@ -797,6 +807,12 @@
 
     const math = tryMath(text);
     if (math) return math;
+    if (looksLikeEquation(text)) {
+      return {
+        text: "I could not solve that equation. I can handle linear and quadratic equations with one variable, for example:\n• 2x + 5 = 17\n• solve for m: m + 98*5 = 12m - 9\n• x^2 - 5x + 6 = 0\n\nCheck that there is only one variable and use +, -, *, /, ^ or brackets.",
+        related: ["Solve 2x + 5 = 17", "Solve x^2 - 5x + 6 = 0"]
+      };
+    }
 
     const ranked = rank(text);
     const list = ranked.list;
