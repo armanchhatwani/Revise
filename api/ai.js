@@ -132,8 +132,9 @@ function queryTokens(q) {
 }
 const stem = w => w.length > 4 ? w.replace(/(iest|est|ing|ed|ions|ion|es|s)$/, "") : w;
 const SYN = { tall: ["high", "height"], high: ["tall", "height"], big: ["large"], large: ["big"] };
-function searchScore(text, q) {
-  const s = String(text || "").toLowerCase(), toks = queryTokens(q);
+function searchScore(text, q, alphaOnly) {
+  const s = String(text || "").toLowerCase();
+  const toks = queryTokens(q).filter(t => !alphaOnly || /^[a-z]+$/.test(t));
   if (!s || !toks.length) return 0;
   let n = 0;
   for (const t of toks) {
@@ -255,17 +256,24 @@ function sentenceScore(s, q, i, hasText) {
 function cleanBody(s) { return cleanWiki(s).replace(/\s+/g, " ").trim(); }
 function bestAnswer(q, results) {
   let pick = null;
+  const needWords = queryTokens(q).some(t => /^[a-z]+$/.test(t));
   for (const r of results) {
+    const titleMatch = searchScore(r.title, q);
+    const titleWords = searchScore(r.title, q, true);
     const candidates = r.text ? sentences(r.text) : (r.snippet ? [cleanBody(r.snippet)] : []);
     let top = -1, topScore = 0;
     for (let i = 0; i < candidates.length; i++) {
       const s = cleanBody(candidates[i]);
       if (!s || s.length < 30) continue;
+      /* Do not let position/grammar bonuses alone select an unrelated
+         sentence. At least one query word (not just a bare number) must
+         appear in the sentence or the result title. */
+      if (searchScore(s, q) <= 0 && titleMatch <= 0) continue;
+      if (needWords && searchScore(s, q, true) <= 0 && titleWords <= 0) continue;
       const sc = sentenceScore(s, q, i, !!r.text);
       if (sc > topScore) { topScore = sc; top = i; }
     }
     if (top < 0) continue;
-    const titleMatch = searchScore(r.title, q);
     const total = topScore + titleMatch * 0.15 + (r.text ? 0.05 : 0);
     if (total > (pick ? pick.total : 0)) pick = { r, top, topScore, total, candidates };
   }
@@ -290,7 +298,12 @@ async function webSearch(b, lang, res) {
   const best = bestAnswer(q, results);
   const answer = best ? best.text :
     "I searched the web but could not find a clear, short answer. Try asking with the topic name, or open the Google results below.";
-  const ordered = best ? [best.result].concat(results.filter(r => r.url !== best.url)) : results;
+  const needWords = queryTokens(q).some(t => /^[a-z]+$/.test(t));
+  const relevant = results.filter(r => {
+    const text = r.title + " " + r.snippet + " " + (r.text || "");
+    return needWords ? searchScore(text, q, true) > 0 : searchScore(text, q) > 0;
+  });
+  const ordered = best ? [best.result].concat(relevant.filter(r => r.url !== best.url)) : relevant;
   return res.status(200).json({
     data: {
       answer: clip(answer, 700),
