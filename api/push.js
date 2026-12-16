@@ -70,13 +70,17 @@ async function deliver(user, payload) {
   if (!subs.length) return 0;
   await config();
   const body = JSON.stringify(payload || {});
+  const isCall = !!(payload && payload.call);
   let sent = 0;
   for (const sub of subs) {
     try {
       await webpush.sendNotification({ endpoint: sub.endpoint, keys: sub.keys }, body, {
-        TTL: 600,
+        /* Keep a message notification for a day so a phone that was briefly
+           offline or asleep still shows it when it reconnects. A missed call
+           alert is only useful for a few minutes. */
+        TTL: isCall ? 300 : 86400,
         timeout: 8000,
-        urgency: payload && payload.call ? "high" : "normal"
+        urgency: isCall ? "high" : "normal"
       });
       sent++;
     } catch (e) {

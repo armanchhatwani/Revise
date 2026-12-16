@@ -190,7 +190,14 @@
   };
   async function pushRegistration() {
     if (!("serviceWorker" in navigator) || !("PushManager" in window)) return null;
-    try { return await navigator.serviceWorker.ready; } catch (e) { return null; }
+    try {
+      /* Never leave the Enable alerts button stuck if service-worker
+         registration failed (a common iOS Safari case before install). */
+      return await Promise.race([
+        navigator.serviceWorker.ready,
+        new Promise(resolve => setTimeout(() => resolve(null), 8000))
+      ]);
+    } catch (e) { return null; }
   }
   const isIOS = () => /iPad|iPhone|iPod/.test(navigator.userAgent || "") || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
   const isStandalone = () => {
