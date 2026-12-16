@@ -1208,12 +1208,26 @@
     } else { C.upload = false; }
     render(); if (C.ok && C.token) { await refreshRooms(); refreshProfile(); startTimers(); syncPush().catch(() => {}); openPendingRoom(); }
   }
+  function pushBeep() {
+    /* Tabs in one browser profile share localStorage, so a push that reaches
+       several open tabs still makes one sound. Hidden tabs keep the app audio
+       alive on desktop even when the system notification itself is silent. */
+    try {
+      const now = Date.now();
+      const last = Number(localStorage.getItem("padhai-push-beep") || 0);
+      if (now - last < 1500) return;
+      localStorage.setItem("padhai-push-beep", String(now));
+    } catch (e) {}
+    try { NOTIFY.beep("message"); } catch (e) {}
+  }
   window.addEventListener("hashchange", () => { if (view() && C.token) { refreshRooms(); poll(); pollSignals(); } });
   document.addEventListener("visibilitychange", () => { if (!document.hidden && C.token) { refreshRooms(); if (view()) poll(); pollSignals(); openPendingRoom(); } });
   if ("serviceWorker" in navigator) {
     navigator.serviceWorker.addEventListener("message", e => {
       const data = e.data || {};
       if (data.type === "revise-push") {
+        const payload = data.payload || {};
+        if (!payload.call && document.hidden) pushBeep();
         if (C.token) { refreshRooms(); if (view()) poll(); pollSignals(); }
         return;
       }

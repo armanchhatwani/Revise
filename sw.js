@@ -1,8 +1,8 @@
 /* Padhai Desk service worker: network first, falls back to cache so the app opens offline. Never touches /api. */
 /* Paths are relative so the same file works at a domain root (Render, Vercel)
    and in a subfolder (GitHub Pages project sites such as /padhai-desk/). */
-const CACHE = "padhai-v20";
-const SHELL = ["./", "./index.html", "./styles.css", "./app.js", "./bank.js", "./chat.js", "./facts1.js", "./facts2.js", "./facts3.js", "./tutor-kb.js", "./tutor-concepts.js", "./tutor-extra.js", "./tutor.js", "./manifest.webmanifest", "./icon.svg"];
+const CACHE = "padhai-v21";
+const SHELL = ["./", "./index.html", "./styles.css", "./app.js", "./bank.js", "./chat.js", "./facts1.js", "./facts2.js", "./facts3.js", "./tutor-kb.js", "./tutor-concepts.js", "./tutor-extra.js", "./tutor.js", "./manifest.webmanifest", "./icon.svg", "./alert.wav"];
 const SHELL_REQUESTS = SHELL.map(p => new Request(new URL(p, self.location).href, { cache: "reload" }));
 const OFFLINE = new URL("./index.html", self.location).href;
 self.addEventListener("install", e => {
@@ -44,6 +44,7 @@ async function showPush(payload) {
     renotify: true,
     data: meta,
     vibrate: data.call ? [600, 200, 600, 200, 600] : [180, 80, 180],
+    sound: new URL("./alert.wav", self.registration.scope).href,
     requireInteraction: !!data.call || !!data.requireInteraction,
     silent: false
   };
