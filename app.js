@@ -139,8 +139,9 @@ const NOTIFY = (() => {
         tone(t + d, i % 2 ? 660 : 1480, 0.28, 0.06, "sine");
       });
     } else {
-      tone(t, 880, 0.12, 0.07, "sine");
-      tone(t + 0.18, 1180, 0.16, 0.07, "sine");
+      tone(t, 880, 0.12, 0.14, "sine");
+      tone(t + 0.18, 1180, 0.16, 0.14, "sine");
+      tone(t + 0.4, 988, 0.2, 0.1, "sine");
     }
   }
   async function request() {
@@ -172,8 +173,11 @@ const NOTIFY = (() => {
     if (Notification.permission === "denied") return "Notifications are blocked for this site. Allow them in your browser's site settings, then reload.";
     return "Notifications are off. Tap Enable notifications so messages and calls can alert you in the background.";
   };
-  document.addEventListener("pointerdown", () => { if (ctx) ensure(); }, { passive: true });
-  document.addEventListener("keydown", () => { if (ctx) ensure(); });
+  /* Create and unlock the audio context on the first interaction. Creating
+     it only when the first message arrives is too late: mobile browsers block
+     audio that was not started by a tap, so the alert stayed silent. */
+  document.addEventListener("pointerdown", () => { ensure(); }, { passive: true });
+  document.addEventListener("keydown", () => { ensure(); });
   return { supported, permission, request, show, beep, statusText };
 })();
 window.REVISE_NOTIFY = NOTIFY;
