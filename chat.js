@@ -1241,8 +1241,17 @@
   window.REVISE_CHAT_PUSH = enablePush;
   window.REVISE_CHAT_TEST_PUSH = async () => {
     if (!C.token) return { ok: false, signedOut: true };
-    try { return Object.assign({ ok: true }, await api({ action: "pushTest" })); }
-    catch (e) { return { ok: false, error: (e && e.code) || "upstream_error" }; }
+    try {
+      const j = await api({ action: "pushTest" });
+      if (j && j.ok && j.sent === 0 && j.devices > 0) {
+        /* The server removed dead subscriptions while trying to deliver.
+           Replace this browser's subscription so the next try can succeed. */
+        try { localStorage.removeItem(PUSH_KEY); } catch (e) {}
+        const fixed = await syncPush();
+        return Object.assign({ ok: true, resubscribed: fixed }, j);
+      }
+      return Object.assign({ ok: true }, j);
+    } catch (e) { return { ok: false, error: (e && e.code) || "upstream_error" }; }
   };
   window.REVISE_CHAT_GROUP = openGroupInfo;
   window.addEventListener("pagehide", () => { if (CALL.state !== "idle" || CALL.incoming) endCall({ notify: true, silent: true }); });

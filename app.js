@@ -759,7 +759,7 @@ function init() {
     }
     if (push && push.ok) {
       if (push.sent > 0) toast("Test sent: server push reached " + push.sent + " device" + (push.sent === 1 ? "" : "s") + ".");
-      else if (push.devices > 0) toast("Local test shown, but the server could not reach this device. Turn alerts off and on again.");
+      else if (push.devices > 0) toast(push.resubscribed ? "The old subscription was replaced. Tap Test alert again." : "Local test shown, but the server could not reach this device. Tap Test alert again.");
       else toast("Local test shown. Open Chat and tap Enable message alerts for background alerts.");
     } else if (push && push.signedOut) {
       toast("Local test shown. Sign in to Chat to test background push.");
