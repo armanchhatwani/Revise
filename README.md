@@ -106,13 +106,16 @@ Without these variables the Chat tab shows "Chat is not available yet"; everythi
 
 ### Notifications and alarms
 
-Open **Settings → Notifications & alarms** and tap **Enable notifications**. The chat list also shows an **Enable message alerts** button until this browser is registered. After permission is granted the browser receives a Web Push subscription, so a new message can show a notification with its text, the sender's name and the group name even when the app is in the background or the screen is locked. Incoming call offers send a high-priority push with a longer vibration pattern. Focus-timer alarms ring in the app and use a notification when the browser allows it.
+Open **Settings → Notifications & alarms** and tap **Enable notifications**. The chat list also shows an **Enable message alerts** button until this browser is registered. After permission is granted the browser receives a Web Push subscription, so a new message can show a notification with its text, the sender's name and the group name even when the app is in the background or the screen is locked. The system notification is shown even when another Revise Desk tab is visible, so two accounts open side by side do not silence each other. Incoming call offers send a high-priority push with a longer vibration pattern. Focus-timer alarms ring in the app and use a notification when the browser allows it.
+
+The **Test alert** button shows a local notification and also asks the server to send a real Web Push to your signed-in chat account. The toast reports how many devices the server reached: if it says no device is subscribed, sign in to Chat on that phone or browser and tap **Enable message alerts** there.
 
 - No extra environment variables are needed. VAPID keys are generated once by the server and kept in the server-only Firestore document `meta/push`; set `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY` and `VAPID_SUBJECT` only if you want to manage them yourself.
-- Notifications require HTTPS (or localhost). On iPhone and iPad, web push generally works only after **Add to Home Screen**; Android Chrome, desktop Chrome, Edge and Firefox work directly.
+- Notifications require HTTPS (or localhost). On iPhone and iPad, web push generally works only after **Add to Home Screen**; Android Chrome, desktop Chrome, Edge and Firefox work directly. The app shows a reminder when alerts are enabled from an iPhone browser tab instead of the installed icon.
+- Every browser profile needs its own subscription. Enabling alerts on the laptop does not register a phone, and signing out keeps the browser subscription so another account on the same browser can still use it.
 - The notification sound, vibration and lock-screen display are controlled by the operating system and the browser's site settings. Do not disturb mode can silence them.
 - A completely powered-off phone cannot run a browser or service worker, so no web app can alert on it. Messages and calls can alert while the app is closed but the phone is on, if the browser allows background push.
-- The **Test alert** button confirms that permission and display work. If it is silent, check the site's notification permission and the device volume.
+- If alerts are silent, check the site's notification permission, the device volume and Do Not Disturb, then use **Test alert** to confirm both display and server delivery.
 
 The site's security headers allow camera and microphone for the app itself (`camera=(self), microphone=(self)`); photos, voice notes and videos are allowed from the same site and from the Blob CDN.
 

@@ -752,7 +752,20 @@ function init() {
     if (NOTIFY.permission() !== "granted") { await enableNotifications(); return; }
     NOTIFY.beep("message");
     const ok = await NOTIFY.show("Revise Desk test alert", "Messages, calls and focus timers will look like this. Check your phone's sound and notification settings.", { tag: "test-alert" });
-    toast(ok ? "Test alert sent." : "Could not show a notification. Check browser permission.");
+    if (!ok) { toast("Could not show a notification. Check browser permission."); return; }
+    let push = null;
+    if (window.REVISE_CHAT_TEST_PUSH) {
+      try { push = await window.REVISE_CHAT_TEST_PUSH(); } catch (e) { push = null; }
+    }
+    if (push && push.ok) {
+      if (push.sent > 0) toast("Test sent: server push reached " + push.sent + " device" + (push.sent === 1 ? "" : "s") + ".");
+      else if (push.devices > 0) toast("Local test shown, but the server could not reach this device. Turn alerts off and on again.");
+      else toast("Local test shown. Open Chat and tap Enable message alerts for background alerts.");
+    } else if (push && push.signedOut) {
+      toast("Local test shown. Sign in to Chat to test background push.");
+    } else {
+      toast("Test alert sent.");
+    }
   });
   $("#editProfileBtn").addEventListener("click", () => {
     location.hash = "chat";

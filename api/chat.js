@@ -332,6 +332,18 @@ A.pushUnsub = async (b, me, res) => {
   return res.status(200).json({ ok: true });
 };
 
+A.pushTest = async (b, me, res) => {
+  if (await limit("rl:pushtest:" + me, 5, 60)) return fail(res, 429, "rate_limited");
+  const subs = await STORE.listPushSubs(me);
+  const sent = await PUSH.notifyUsers([me], {
+    title: "Revise Desk server test",
+    body: "Server push works on this device. Messages and calls will arrive like this.",
+    tag: "server-test-" + Date.now(),
+    ts: Date.now()
+  });
+  return res.status(200).json({ ok: true, sent, devices: subs.length });
+};
+
 A.send = async (b, me, res) => {
   if (!(await isMember(b.room, me))) return fail(res, 403, "not_member");
   const kind = KINDS.has(b.kind) ? b.kind : "text";

@@ -1,7 +1,7 @@
 /* Padhai Desk service worker: network first, falls back to cache so the app opens offline. Never touches /api. */
 /* Paths are relative so the same file works at a domain root (Render, Vercel)
    and in a subfolder (GitHub Pages project sites such as /padhai-desk/). */
-const CACHE = "padhai-v16";
+const CACHE = "padhai-v17";
 const SHELL = ["./", "./index.html", "./styles.css", "./app.js", "./bank.js", "./chat.js", "./facts1.js", "./facts2.js", "./facts3.js", "./tutor-kb.js", "./tutor-concepts.js", "./tutor-extra.js", "./tutor.js", "./manifest.webmanifest", "./icon.svg"];
 const SHELL_REQUESTS = SHELL.map(p => new Request(new URL(p, self.location).href, { cache: "reload" }));
 const OFFLINE = new URL("./index.html", self.location).href;
@@ -55,13 +55,12 @@ self.addEventListener("push", e => {
   e.waitUntil((async () => {
     let windows = [];
     try { windows = await self.clients.matchAll({ type: "window", includeUncontrolled: true }); } catch (err) {}
-    const visible = windows.filter(c => c.visibilityState === "visible");
-    /* A visible app already updates and rings. Tell it about the push so it can
-       refresh immediately, and let the OS notification open it when hidden. */
+    /* Let every open tab refresh immediately. Do not skip the system
+       notification when a tab happens to be visible: a second tab, another
+       account or a side-by-side window would silence the alert completely. */
     for (const client of windows) {
       try { client.postMessage({ type: "revise-push", payload: data }); } catch (err) {}
     }
-    if (visible.length) return;
     await showPush(data);
   })());
 });

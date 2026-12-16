@@ -2,7 +2,7 @@
 /* Padhai Desk chat: sign in, direct messages, group chats, media and calls.
    Talks to /api/chat (messages and WebRTC signalling) and /api/upload (Vercel Blob). */
 (function () {
-  const API = "/api/chat", UPLOAD = "/api/upload", TOKEN_KEY = "padhai-chat-v1", SEEN_KEY = "padhai-chat-seen-v1";
+  const API = "/api/chat", UPLOAD = "/api/upload", TOKEN_KEY = "padhai-chat-v1", SEEN_KEY = "padhai-chat-seen-v1", PUSH_KEY = "padhai-push-key-v1";
   const MAX_FILE = 3 * 1024 * 1024, MAX_VOICE_MS = 2 * 60 * 1000;
   const NAME_RE = /^[a-z0-9_]{3,20}$/;
   const KIND_LABEL = { image: "📷 Photo", video: "🎬 Video", audio: "🎤 Voice message", file: "📎 File" };
@@ -192,19 +192,31 @@
     if (!("serviceWorker" in navigator) || !("PushManager" in window)) return null;
     try { return await navigator.serviceWorker.ready; } catch (e) { return null; }
   }
+  const isIOS = () => /iPad|iPhone|iPod/.test(navigator.userAgent || "") || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+  const isStandalone = () => {
+    try { return navigator.standalone === true || matchMedia("(display-mode: standalone)").matches; } catch (e) { return false; }
+  };
+  const iosPushHint = "On iPhone or iPad, first tap Share → Add to Home Screen, open Revise Desk from the new icon, then enable alerts there.";
   async function syncPush() {
     if (!C.token || !("Notification" in window) || Notification.permission !== "granted") { C.pushOn = false; return false; }
     const reg = await pushRegistration();
     if (!reg) { C.pushOn = false; return false; }
     try {
+      const j = await api({ action: "pushKey" });
+      if (!j.key) { C.pushOn = false; return false; }
       let sub = await reg.pushManager.getSubscription();
-      if (!sub) {
-        const j = await api({ action: "pushKey" });
-        if (!j.key) return false;
-        sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64ToBytes(j.key) });
+      let savedKey = "";
+      try { savedKey = localStorage.getItem(PUSH_KEY) || ""; } catch (e) {}
+      /* If the server's VAPID key changed, the old subscription is useless and
+         the push service rejects it. Replace it so alerts keep working. */
+      if (sub && savedKey !== j.key) {
+        try { await sub.unsubscribe(); } catch (e) {}
+        sub = null;
       }
+      if (!sub) sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64ToBytes(j.key) });
       const raw = sub.toJSON();
       await api({ action: "pushSub", sub: { endpoint: raw.endpoint, keys: raw.keys, expirationTime: raw.expirationTime || null } });
+      try { localStorage.setItem(PUSH_KEY, j.key); } catch (e) {}
       C.pushOn = true;
       return true;
     } catch (e) { C.pushOn = false; return false; }
@@ -218,12 +230,18 @@
       if (!sub) return;
       const endpoint = sub.endpoint;
       await fetch(API, { method: "POST", headers: { "Content-Type": "application/json", Authorization: "Bearer " + token }, body: JSON.stringify({ action: "pushUnsub", endpoint }) }).catch(() => {});
-      await sub.unsubscribe().catch(() => {});
+      /* Remove this account from the server list but keep the browser
+         subscription: another account on the same browser may still use it.
+         Signing back in registers the same endpoint again. */
     } catch (e) {}
   }
   async function enablePush() {
     if (!C.token) { toast("Sign in to chat first, then enable message alerts."); return false; }
-    if (!("Notification" in window) || !("PushManager" in window)) { toast("This browser does not support background notifications."); return false; }
+    if (!("Notification" in window) || !("PushManager" in window)) {
+      toast(isIOS() && !isStandalone() ? iosPushHint : "This browser does not support background notifications.");
+      return false;
+    }
+    if (isIOS() && !isStandalone()) { toast(iosPushHint); return false; }
     if (Notification.permission === "denied") { toast("Notifications are blocked. Allow them in your browser's site settings."); return false; }
     if (Notification.permission !== "granted") {
       let p = "denied";
@@ -233,7 +251,7 @@
     try {
       const ok = await syncPush();
       if (ok && view()) render();
-      toast(ok ? "Message, call and timer alerts are on." : "Could not turn on background alerts for this browser.");
+      toast(ok ? "Message, call and timer alerts are on." : (isIOS() && !isStandalone() ? iosPushHint : "Could not turn on background alerts for this browser."));
       return ok;
     } catch (e) { toast(ERR.bad_subscription); return false; }
   }
@@ -1211,6 +1229,11 @@
   });
   window.REVISE_CHAT_PROFILE = openProfile;
   window.REVISE_CHAT_PUSH = enablePush;
+  window.REVISE_CHAT_TEST_PUSH = async () => {
+    if (!C.token) return { ok: false, signedOut: true };
+    try { return Object.assign({ ok: true }, await api({ action: "pushTest" })); }
+    catch (e) { return { ok: false, error: (e && e.code) || "upstream_error" }; }
+  };
   window.REVISE_CHAT_GROUP = openGroupInfo;
   window.addEventListener("pagehide", () => { if (CALL.state !== "idle" || CALL.incoming) endCall({ notify: true, silent: true }); });
   init();
