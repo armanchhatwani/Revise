@@ -247,6 +247,8 @@ label.lbl { display: block; font-size: 12px; font-weight: 600; color: var(--mute
 .side-meta b { max-width: 150px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; }
 .side-actions .btn { flex: 1 1 auto; }
 .alert-btn { width: 100%; }
+.push-banner { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 12px; border-bottom: 1px solid var(--line); background: var(--soft); color: var(--ink); font-size: 13px; line-height: 1.35; }
+.push-banner .btn { flex: none; }
 .contact-search { position: relative; }
 .contact-search .in { min-height: 42px; padding-left: 36px; font-size: 14px; }
 .contact-search .sicon { position: absolute; left: 14px; top: 50%; width: 12px; height: 12px; margin-top: -8px; border: 2px solid var(--muted); border-radius: 50%; pointer-events: none; }
