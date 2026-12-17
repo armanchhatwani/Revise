@@ -462,9 +462,155 @@ async function splitTask(t, btn) {
 }
 
 /* ---------- tutor ---------- */
-const turns = []; let ctl = null, tutorBusy = false;
+const TUTOR_LS = "padhai-tutor-chats-v1";
+let ctl = null, tutorBusy = false, tutorReqSeq = 0;
+let tutorChats = [], activeChatId = "";
+function blankTutorChat() {
+  return {
+    id: "tc" + Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
+    title: "New chat", createdAt: Date.now(), updatedAt: Date.now(), messages: []
+  };
+}
+function cleanTutorMessage(m) {
+  if (!m || (m.role !== "user" && m.role !== "assistant")) return null;
+  const out = { role: m.role, content: String(m.content == null ? "" : m.content) };
+  if (m.web) out.web = true;
+  if (Array.isArray(m.sources) && m.sources.length) {
+    out.sources = m.sources.slice(0, 6).map(s => ({ title: String((s && s.title) || ""), url: String((s && s.url) || "") }));
+  }
+  if (m.search) out.search = String(m.search);
+  return out;
+}
+function loadTutorChats() {
+  let saved = null;
+  try { saved = JSON.parse(localStorage.getItem(TUTOR_LS) || "null"); } catch (e) {}
+  const chats = [];
+  if (saved && Array.isArray(saved.chats)) {
+    for (const c of saved.chats.slice(0, 40)) {
+      if (!c || !c.id) continue;
+      const messages = Array.isArray(c.messages) ? c.messages.map(cleanTutorMessage).filter(Boolean).slice(-200) : [];
+      chats.push({
+        id: String(c.id),
+        title: String(c.title || "New chat").slice(0, 80) || "New chat",
+        createdAt: Number(c.createdAt) || Date.now(),
+        updatedAt: Number(c.updatedAt) || Date.now(),
+        messages
+      });
+    }
+  }
+  if (!chats.length) chats.push(blankTutorChat());
+  tutorChats = chats;
+  activeChatId = saved && chats.some(c => c.id === saved.activeId) ? saved.activeId : chats[0].id;
+}
+loadTutorChats();
+function activeChat() {
+  let c = tutorChats.find(x => x.id === activeChatId);
+  if (!c) {
+    if (!tutorChats.length) tutorChats.push(blankTutorChat());
+    c = tutorChats[0];
+    activeChatId = c.id;
+  }
+  return c;
+}
+function saveTutorChats() {
+  try {
+    localStorage.setItem(TUTOR_LS, JSON.stringify({
+      activeId: activeChatId,
+      chats: tutorChats.slice(0, 40).map(c => ({
+        id: c.id, title: c.title || "New chat", createdAt: c.createdAt, updatedAt: c.updatedAt,
+        messages: c.messages.filter(m => !m.pending).map(cleanTutorMessage).filter(Boolean).slice(-200)
+      }))
+    }));
+  } catch (e) {}
+}
+function cancelTutorWork() {
+  if (ctl) { try { ctl.abort(); } catch (e) {} }
+  ctl = null;
+  tutorReqSeq++;
+  tutorBusy = false;
+  for (const c of tutorChats) c.messages = c.messages.filter(m => !m.pending);
+  const stop = $("#stopBtn"); if (stop) stop.hidden = true;
+  const askBtn = $("#askBtn"); if (askBtn) askBtn.disabled = false;
+}
+function selectTutorChat(id) {
+  if (id === activeChatId) { const inp = $("#tutorIn"); if (inp) inp.focus(); return; }
+  const target = tutorChats.find(c => c.id === id);
+  if (!target) return;
+  cancelTutorWork();
+  activeChatId = id;
+  saveTutorChats();
+  renderRelated([]);
+  renderTutorChats();
+  const inp = $("#tutorIn"); if (inp) inp.focus();
+}
+function startNewTutorChat() {
+  const cur = activeChat();
+  if (!cur.messages.length) {
+    const inp = $("#tutorIn"); if (inp) inp.focus();
+    return;
+  }
+  cancelTutorWork();
+  const chat = blankTutorChat();
+  tutorChats.unshift(chat);
+  while (tutorChats.length > 40) {
+    let idx = tutorChats.length - 1;
+    while (idx >= 0 && tutorChats[idx].id === chat.id) idx--;
+    if (idx < 0) break;
+    tutorChats.splice(idx, 1);
+  }
+  activeChatId = chat.id;
+  saveTutorChats();
+  renderRelated([]);
+  renderTutorChats();
+  const inp = $("#tutorIn"); if (inp) inp.focus();
+}
+function deleteTutorChat(id) {
+  const idx = tutorChats.findIndex(c => c.id === id);
+  if (idx < 0) return;
+  if (id === activeChatId) cancelTutorWork();
+  tutorChats.splice(idx, 1);
+  if (!tutorChats.length) tutorChats.push(blankTutorChat());
+  if (!tutorChats.some(c => c.id === activeChatId)) {
+    activeChatId = tutorChats[Math.min(idx, tutorChats.length - 1)].id;
+  }
+  saveTutorChats();
+  if (id === activeChatId) renderRelated([]);
+  renderTutorChats();
+  const inp = $("#tutorIn"); if (inp) inp.focus();
+}
+function renderTutorChatList() {
+  const box = $("#tutorChatList");
+  if (!box) return;
+  const list = tutorChats.slice().sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+  box.replaceChildren(...list.map(c => {
+    const active = c.id === activeChatId;
+    const n = c.messages.filter(m => m.role === "user").length;
+    const open = h("button", {
+      class: "tutor-chat-open", type: "button",
+      "aria-current": active ? "true" : false,
+      title: c.title || "New chat",
+      onclick: () => selectTutorChat(c.id)
+    },
+      h("span", { class: "tutor-chat-title" }, c.title || "New chat"),
+      h("span", { class: "tutor-chat-meta" }, n ? n + " question" + (n === 1 ? "" : "s") : "Empty chat")
+    );
+    const del = h("button", {
+      class: "tutor-chat-del", type: "button",
+      "aria-label": "Delete chat: " + (c.title || "New chat"),
+      title: "Delete chat",
+      onclick: e => { e.stopPropagation(); deleteTutorChat(c.id); }
+    }, "×");
+    return h("div", { class: "tutor-chat-item" + (active ? " active" : "") }, open, del);
+  }));
+}
+function renderTutorChats() {
+  renderTutorChatList();
+  renderChat();
+}
 function renderChat() {
   const box = $("#chat");
+  if (!box) return;
+  const turns = activeChat().messages;
   if (!turns.length) {
     box.replaceChildren(
       h("div", { class: "bubble bot" }, "Hi! I am Revise, your study tutor. Ask me any school question, or type a maths problem and I will solve it step by step."),
@@ -521,19 +667,22 @@ function localAnswer(q) {
     return { text: "Something went wrong while answering. Reload the page and try again.", related: [], search: "" };
   }
 }
-async function searchWeb(q) {
-  const res = await apiCall({ task: "search", q, lang: S.lang }, ctl && ctl.signal);
+async function searchWeb(q, signal) {
+  const res = await apiCall({ task: "search", q, lang: S.lang }, signal);
   let j = null; try { j = await res.json(); } catch (e) {}
   if (!j || !j.data) throw { code: "invalid_json" };
   return j.data;
 }
-async function webFallback(q, bot) {
-  if (turns.indexOf(bot) < 0) return;
-  bot.webPending = true; renderChat();
-  ctl = new AbortController(); $("#stopBtn").hidden = false;
+async function webFallback(q, bot, chat, reqId) {
+  if (chat.messages.indexOf(bot) < 0) return;
+  bot.webPending = true;
+  if (chat.id === activeChatId) renderChat();
+  const controller = new AbortController();
+  ctl = controller;
+  if (chat.id === activeChatId) { const stop = $("#stopBtn"); if (stop) stop.hidden = false; }
   try {
-    const data = await searchWeb(q);
-    if (turns.indexOf(bot) < 0) return;
+    const data = await searchWeb(q, controller.signal);
+    if (chat.messages.indexOf(bot) < 0) return;
     if (data && data.answer && Array.isArray(data.results) && data.results.length) {
       bot.content = data.answer;
       bot.web = true;
@@ -545,44 +694,80 @@ async function webFallback(q, bot) {
     /* Keep the built-in answer when the web search is unavailable. */
   } finally {
     bot.webPending = false;
-    ctl = null;
-    const stop = $("#stopBtn"); if (stop) stop.hidden = true;
-    if (turns.indexOf(bot) >= 0) renderChat();
+    if (ctl === controller) ctl = null;
+    if (chat.messages.indexOf(bot) >= 0) bot.pending = false;
+    if (chat.id === activeChatId) renderChat();
+    if (reqId === tutorReqSeq) {
+      const stop = $("#stopBtn"); if (stop) stop.hidden = true;
+      if (chat.messages.indexOf(bot) >= 0) saveTutorChats();
+    }
   }
 }
 async function ask() {
   const inp = $("#tutorIn"), q = inp.value.trim();
   if (!q || tutorBusy) return;
+  const chat = activeChat();
+  if (!chat.title || chat.title === "New chat") {
+    chat.title = q.length > 44 ? q.slice(0, 43).trim() + "…" : q;
+  }
   tutorBusy = true; $("#askBtn").disabled = true; renderRelated([]);
-  turns.push({ role: "user", content: q }); inp.value = "";
-  const bot = { role: "assistant", content: "Thinking…" }; turns.push(bot); renderChat();
-  const botEl = $("#chat").lastElementChild;
-  const history = turns.slice(0, -1).slice(-12).map(t => ({ role: t.role, content: t.content }));
+  const seq = ++tutorReqSeq;
+  chat.messages.push({ role: "user", content: q });
+  chat.updatedAt = Date.now();
+  inp.value = "";
+  const bot = { role: "assistant", content: "Thinking…", pending: true };
+  chat.messages.push(bot);
+  saveTutorChats();
+  renderTutorChatList();
+  renderChat();
+  const history = chat.messages.filter(m => m.role === "user" || !m.pending).slice(-12).map(t => ({ role: t.role, content: t.content }));
+  const paint = text => {
+    bot.content = text;
+    if (chat.id !== activeChatId) return;
+    const box = $("#chat"), done = chat.messages.indexOf(bot) < 0;
+    if (done) return;
+    const el = box && box.lastElementChild;
+    if (el && el.classList.contains("bot")) { el.textContent = text; box.scrollTop = box.scrollHeight; }
+  };
   try {
     if (ai.status === "on") {
-      ctl = new AbortController(); $("#stopBtn").hidden = false;
+      const controller = new AbortController(); ctl = controller; $("#stopBtn").hidden = false;
       try {
-        const text = await apiTutor(history, ctl.signal, tx => { bot.content = tx; botEl.textContent = tx; $("#chat").scrollTop = $("#chat").scrollHeight; });
-        bot.content = text; botEl.textContent = text;
+        const text = await apiTutor(history, controller.signal, paint);
+        paint(text);
+        bot.pending = false;
       } catch (e) {
-        if (e && e.code === "cancelled") { turns.pop(); return; }
+        if (e && e.code === "cancelled") {
+          const i = chat.messages.indexOf(bot);
+          if (i >= 0) chat.messages.splice(i, 1);
+          return;
+        }
+        if (chat.messages.indexOf(bot) < 0) return;
         const res = localAnswer(q);
-        bot.content = res.text; bot.search = res.search; botEl.textContent = res.text;
-        renderRelated(res.related);
+        bot.pending = false;
+        paint(res.text); bot.search = res.search;
+        if (chat.id === activeChatId) renderRelated(res.related);
         const m = aiError(e);
         toast(m ? m + " Answered from the built-in tutor." : "AI unavailable. Answered from the built-in tutor.");
-        if (res.search) await webFallback(q, bot);
+        if (res.search) await webFallback(q, bot, chat, seq);
       }
     } else {
       await new Promise(r => setTimeout(r, 180));
+      if (chat.messages.indexOf(bot) < 0) return;
       const res = localAnswer(q);
-      bot.content = res.text; bot.search = res.search; botEl.textContent = res.text;
-      renderRelated(res.related);
-      if (res.search) await webFallback(q, bot);
+      bot.pending = false;
+      paint(res.text); bot.search = res.search;
+      if (chat.id === activeChatId) renderRelated(res.related);
+      if (res.search) await webFallback(q, bot, chat, seq);
     }
   } finally {
-    ctl = null; tutorBusy = false; $("#askBtn").disabled = false; $("#stopBtn").hidden = true;
-    renderChat();
+    if (chat.messages.indexOf(bot) >= 0) bot.pending = false;
+    if (seq === tutorReqSeq) {
+      ctl = null; tutorBusy = false; $("#askBtn").disabled = false; $("#stopBtn").hidden = true;
+      saveTutorChats();
+      renderTutorChatList();
+      renderChat();
+    }
   }
 }
 
@@ -698,7 +883,7 @@ function renderSettings() {
   renderNotifySettings();
 }
 
-function renderAll() { renderSubjects(); renderToday(); renderTasks(); renderProgress(); renderSettings(); renderChat(); renderQuiz(); renderTimer(); }
+function renderAll() { renderSubjects(); renderToday(); renderTasks(); renderProgress(); renderSettings(); renderTutorChats(); renderQuiz(); renderTimer(); }
 
 /* ---------- events ---------- */
 function init() {
@@ -717,7 +902,9 @@ function init() {
   });
   $("#askBtn").addEventListener("click", ask);
   $("#stopBtn").addEventListener("click", () => { if (ctl) ctl.abort(); });
-  $("#clearChat").addEventListener("click", () => { if (ctl) ctl.abort(); turns.length = 0; renderRelated([]); renderChat(); $("#tutorIn").focus(); });
+  $("#clearChat").addEventListener("click", startNewTutorChat);
+  const newChatBtn = $("#newTutorChat");
+  if (newChatBtn) newChatBtn.addEventListener("click", startNewTutorChat);
   $("#tutorIn").addEventListener("keydown", e => {
     if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); ask(); }
   });
@@ -783,7 +970,11 @@ function init() {
     const b = $("#wipeBtn");
     if (!armed) { armed = true; b.textContent = "Tap again to erase everything"; armT = setTimeout(() => { armed = false; b.textContent = "Erase all my data"; }, 4000); return; }
     clearTimeout(armT); armed = false; b.textContent = "Erase all my data";
-    resetTimer(); S = blank(); S.seeded = true; T.dur = T.left = (S.focusMin || 25) * 60000; turns.length = 0; Q.items = []; save(); renderAll(); toast("All data erased.");
+    resetTimer(); S = blank(); S.seeded = true; T.dur = T.left = (S.focusMin || 25) * 60000; Q.items = []; save();
+    cancelTutorWork();
+    try { localStorage.removeItem(TUTOR_LS); } catch (e) {}
+    tutorChats = [blankTutorChat()]; activeChatId = tutorChats[0].id; saveTutorChats();
+    renderRelated([]); renderAll(); toast("All data erased.");
   });
   document.addEventListener("visibilitychange", () => { if (!document.hidden && T.running) tick(); });
   initBank();

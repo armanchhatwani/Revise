@@ -499,6 +499,15 @@
 
   /* ---------- word problems and number checks ---------- */
   function tryMath(q) {
+    /* The exact maths engine runs first: fractions, polynomials, equations,
+       systems, inequalities, calculus, counting and step-by-step working.
+       The older solver below remains as a fallback for word problems. */
+    if (window.TUTOR_MATH && typeof window.TUTOR_MATH.solve === "function") {
+      try {
+        const solved = window.TUTOR_MATH.solve(q);
+        if (solved && solved.text) return solved;
+      } catch (e) {}
+    }
     let s = q.toLowerCase()
       .replace(/[₹$]/g, " ")
       .replace(/,/g, " ")
@@ -758,7 +767,10 @@
   /* ---------- conversation ---------- */
   function helpText() {
     return "I am Revise, your built-in study tutor. I can:\n" +
-      "• Solve maths with steps: 15% of 240, 2x + 5 = 17, LCM of 12 and 18\n" +
+      "• Solve maths with steps: 2x + 5 = 17, x^2 - 5x + 6 = 0, x + y = 5; 2x - y = 1, x^2 - 5x + 6 < 0\n" +
+      "• Work with fractions, powers, roots, trigonometry, logs, LCM/HCF, percentages and word problems\n" +
+      "• Factorise, expand, rearrange formulas, differentiate and integrate (polynomials, trig, exponential and log functions), and count combinations\n" +
+      "• Coordinate geometry, statistics, sequences and probability: distance, midpoint, slope, median, mode, next terms, coins/dice/cards\n" +
       "• Answer " + entries.length.toLocaleString("en-IN") + " school questions: what is photosynthesis, capital of Australia, what is a noun\n" +
       "• Explain science, history, computers, English and general knowledge\n" +
       "Ask a full question, for example: Why is the sky blue? Or solve 3x - 4 = 11.";
@@ -809,7 +821,7 @@
     if (math) return math;
     if (looksLikeEquation(text)) {
       return {
-        text: "I could not solve that equation. I can handle linear and quadratic equations with one variable, for example:\n• 2x + 5 = 17\n• solve for m: m + 98*5 = 12m - 9\n• x^2 - 5x + 6 = 0\n\nCheck that there is only one variable and use +, -, *, /, ^ or brackets.",
+        text: "I could not solve that equation. I can handle linear, quadratic, cubic, rational equations, inequalities and systems, for example:\n• 2x + 5 = 17\n• solve for m: m + 98*5 = 12m - 9\n• x^2 - 5x + 6 = 0\n• x + y = 5; 2x - y = 1\n\nCheck the variable names and use +, -, *, /, ^ or brackets.",
         related: ["Solve 2x + 5 = 17", "Solve x^2 - 5x + 6 = 0"]
       };
     }

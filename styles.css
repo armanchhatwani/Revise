@@ -163,6 +163,31 @@ label.lbl { display: block; font-size: 12px; font-weight: 600; color: var(--mute
 .bubble .search-link:hover { color: var(--focus); }
 .composer { display: grid; gap: 8px; margin-top: 12px; }
 .composer textarea { width: 100%; min-height: 64px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); resize: vertical; }
+.tutor-card { padding: 0; overflow: hidden; }
+.tutor-shell { display: grid; grid-template-columns: 224px minmax(0, 1fr); }
+.tutor-side { display: flex; flex-direction: column; gap: 8px; padding: 12px; border-right: 1px solid var(--line); background: color-mix(in srgb, var(--soft) 55%, transparent); min-width: 0; }
+.tutor-new { width: 100%; justify-content: center; }
+.tutor-chat-list { display: grid; gap: 4px; align-content: start; max-height: 430px; overflow-y: auto; padding-right: 2px; }
+.tutor-chat-item { display: flex; align-items: stretch; gap: 2px; border-radius: 10px; border: 1px solid transparent; min-width: 0; }
+.tutor-chat-item.active { background: var(--surface); border-color: var(--line); }
+.tutor-chat-open { flex: 1; min-width: 0; text-align: left; background: transparent; border: 0; color: var(--ink); padding: 7px 8px; border-radius: 9px; cursor: pointer; display: grid; gap: 1px; font: inherit; }
+.tutor-chat-open:hover { background: var(--soft); }
+.tutor-chat-title { font-size: 13px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tutor-chat-meta { font-size: 11px; color: var(--muted); }
+.tutor-chat-del { border: 0; background: transparent; color: var(--muted); width: 28px; min-width: 28px; border-radius: 8px; cursor: pointer; font-size: 17px; line-height: 1; }
+.tutor-chat-del:hover { background: color-mix(in srgb, var(--bad) 14%, transparent); color: var(--bad); }
+.tutor-main { min-width: 0; padding: 12px; display: flex; flex-direction: column; }
+.tutor-main .chat { flex: 1; max-height: 52vh; }
+.tutor-main .composer { margin-top: 10px; }
+@media (max-width: 760px) {
+  .tutor-shell { grid-template-columns: minmax(0, 1fr); }
+  .tutor-side { border-right: 0; border-bottom: 1px solid var(--line); padding: 10px; gap: 6px; }
+  .tutor-new { width: auto; align-self: flex-start; }
+  .tutor-chat-list { display: flex; overflow-x: auto; max-height: none; gap: 6px; padding-bottom: 2px; }
+  .tutor-chat-item { flex: 0 0 auto; max-width: 190px; }
+  .tutor-main { padding: 10px; }
+  .tutor-main .chat { min-height: 180px; max-height: 48vh; }
+}
 
 /* Quiz */
 .opt { display: block; width: 100%; text-align: left; min-height: 48px; padding: 10px 14px; border-radius: 10px; border: 1px solid var(--line); background: var(--surface); cursor: pointer; margin-top: 8px; }

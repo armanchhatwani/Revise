@@ -129,24 +129,32 @@
             <span class="tag" id="tutorCount" hidden></span>
           </div>
         </header>
-        <article class="card">
-          <div class="chat" id="chat" role="log" aria-live="polite" aria-label="Conversation with your tutor"></div>
-          <div class="composer">
-            <div class="chips" id="starters" aria-label="Example questions">
-              <button class="chip" type="button" data-p="What is photosynthesis?">Science</button>
-              <button class="chip" type="button" data-p="Solve 2x + 5 = 17">Maths</button>
-              <button class="chip" type="button" data-p="What is the capital of Australia?">GK</button>
-              <button class="chip" type="button" data-p="What is a noun?">Grammar</button>
+        <article class="card tutor-card">
+          <div class="tutor-shell">
+            <aside class="tutor-side" aria-label="Tutor chats">
+              <button class="btn ghost tutor-new" id="newTutorChat" type="button">+ New chat</button>
+              <div class="tutor-chat-list" id="tutorChatList" role="group" aria-label="Your tutor chats"></div>
+            </aside>
+            <div class="tutor-main">
+              <div class="chat" id="chat" role="log" aria-live="polite" aria-label="Conversation with your tutor"></div>
+              <div class="composer">
+                <div class="chips" id="starters" aria-label="Example questions">
+                  <button class="chip" type="button" data-p="What is photosynthesis?">Science</button>
+                  <button class="chip" type="button" data-p="Solve 2x + 5 = 17">Maths</button>
+                  <button class="chip" type="button" data-p="What is the capital of Australia?">GK</button>
+                  <button class="chip" type="button" data-p="What is a noun?">Grammar</button>
+                </div>
+                <div class="chips related" id="related" hidden aria-label="Related questions"></div>
+                <label class="lbl" for="tutorIn" style="margin:0">Your question</label>
+                <textarea id="tutorIn" maxlength="2000" placeholder="Why does a spoon look bent in a glass of water?"></textarea>
+                <div class="row">
+                  <button class="btn" id="askBtn" type="button">Ask</button>
+                  <button class="btn ghost" id="stopBtn" type="button" hidden>Stop</button>
+                  <button class="btn ghost" id="clearChat" type="button">New chat</button>
+                </div>
+                <p class="small muted" id="tutorNote"></p>
+              </div>
             </div>
-            <div class="chips related" id="related" hidden aria-label="Related questions"></div>
-            <label class="lbl" for="tutorIn" style="margin:0">Your question</label>
-            <textarea id="tutorIn" maxlength="2000" placeholder="Why does a spoon look bent in a glass of water?"></textarea>
-            <div class="row">
-              <button class="btn" id="askBtn" type="button">Ask</button>
-              <button class="btn ghost" id="stopBtn" type="button" hidden>Stop</button>
-              <button class="btn ghost" id="clearChat" type="button">New chat</button>
-            </div>
-            <p class="small muted" id="tutorNote"></p>
           </div>
         </article>
       </section>
@@ -244,13 +252,13 @@
           </article>
           <article class="card" aria-labelledby="h-data">
             <h2 id="h-data">Data & privacy</h2>
-            <p class="small muted">Your focus sessions, tasks, XP and badges are saved in this browser on this device. Chat messages and attachments are stored on the chat server.</p>
+            <p class="small muted">Your focus sessions, tasks, XP, badges and tutor chats are saved in this browser on this device. Chat messages and attachments are stored on the chat server.</p>
             <div class="row" style="margin-top:12px"><button class="btn ghost danger" id="wipeBtn" type="button">Erase all my data</button></div>
             <p class="small muted" style="margin-top:14px" id="storeNote"></p>
           </article>
           <article class="card" aria-labelledby="h-about">
             <h2 id="h-about">About</h2>
-            <p><b>Revise Desk</b> · version 1.6.7</p>
+            <p><b>Revise Desk</b> · version 1.7.0</p>
             <p class="small muted" style="margin-top:4px">Focus timer, planner, tutor, quizzes, progress and class chat in one study desk.</p>
           </article>
         </div>
@@ -267,6 +275,7 @@
 <script src="tutor-kb.js"></script>
 <script src="tutor-concepts.js"></script>
 <script src="tutor-extra.js"></script>
+<script src="tutor-math.js"></script>
 <script src="tutor.js"></script>
 <script src="app.js" defer></script>
 <script src="chat.js" defer></script>

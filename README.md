@@ -124,7 +124,8 @@ The site's security headers allow camera and microphone for the app itself (`cam
 ## What the tutor can do
 
 - **Built-in questions:** 12,000+ answers covering number names and Roman numerals, synonyms and antonyms, idioms, proverbs, phrasal verbs, collective nouns and one-word substitutions; 190+ countries and US states; the chemical elements and common compounds; inventions and discoveries; SI units, vitamins and the human body; history dates, US Presidents, books and authors, computer full forms, shortcuts and file types; national parks, monuments, organisations, sports and important days; plus the original science, social science, grammar and general-knowledge concepts.
-- **Maths with steps:** arithmetic, percentages and discounts, square roots, squares and cubes, LCM/HCF, averages, primes and factors, area, perimeter, volume, Pythagoras, simple and compound interest, profit and loss, speed and distance, unit conversion (length, mass, volume, time, data, °C/°F), linear and quadratic equations, factorials and multiplication tables.
+- **Maths with steps:** an exact maths engine (fractions, powers, roots, trigonometry, logs, factorials, combinations and permutations) solves linear, quadratic, cubic, higher-degree and rational equations, inequalities, systems of up to four equations by Gaussian elimination, rearranges formulas, factorises and expands polynomials (including integer-coefficient factorisations), differentiates and integrates polynomials plus basic trigonometric, exponential and logarithmic functions, and shows the working. It also handles coordinate geometry (distance, midpoint, slope, line equations), statistics (median, mode, range), sequences (next term, nth term of arithmetic/geometric patterns) and basic probability (coins, dice, cards, coloured balls). Word problems cover percentages and discounts, square roots, squares and cubes, LCM/HCF, averages, primes and factors, area, perimeter, volume, Pythagoras, simple and compound interest, profit and loss, speed and distance, unit conversion (length, mass, volume, time, data, °C/°F), factorials and multiplication tables.
+- **Multiple tutor chats:** switch between separate tutor conversations from the chat list beside the conversation, start a new chat at any time, and delete chats you no longer need. Each chat keeps its own messages, is titled from your first question and is saved in this browser.
 - **Conversation:** greetings, help, quiz guidance and study motivation.
 - **Related questions:** after an answer it suggests nearby questions, so a student can keep exploring.
 - **Google fallback:** when the built-in bank has no confident answer, the reply includes a Google search link for the exact question (the link needs an internet connection).
@@ -145,6 +146,7 @@ What is a noun?
 | --- | --- |
 | `index.html`, `styles.css`, `app.js` | The app shell and screens |
 | `tutor.js` | Built-in tutor engine: search, ranking, maths solver, fallbacks |
+| `tutor-math.js` | Exact maths engine: fractions, equations, systems, inequalities, algebra, calculus, counting |
 | `tutor-kb.js`, `tutor-concepts.js` | The question-and-answer bank |
 | `bank.js`, `facts1.js`, `facts2.js`, `facts3.js` | Quiz question bank (shared with the tutor) |
 | `api/ai.js` | Optional Gemini proxy (tutor, task splitting, quiz writing) and keyless web search for unsure answers. Server-side key, input limits, per-IP rate limit |
