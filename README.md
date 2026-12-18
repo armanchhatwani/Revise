@@ -1,4 +1,4 @@
-# Revise Desk
+# Neo
 
 A study desk for students: focus timer, task planner, **built-in tutor**, quizzes, streaks, XP and optional chat with profiles and calls.
 
@@ -84,9 +84,15 @@ Chat uses **Firebase Firestore** (free Spark plan) and a signing secret. Upstash
 4. If you already have chat data in Upstash, run the one-time migration locally:
    `UPSTASH_REDIS_REST_URL=… UPSTASH_REDIS_REST_TOKEN=… FIREBASE_SERVICE_ACCOUNT='…' npm run migrate:firebase`
    Use `--dry-run` first to see how much will be copied.
-5. Redeploy. The Chat tab then supports accounts, direct messages, groups with a 6-character invite code, contact search, a private chat with yourself, editing or deleting the messages you sent, an editable chat profile (photo, display name and short bio), and group profiles with owner/admin controls: the owner and admins can change the group name, photo and description, add or remove members, promote or demote admins, rotate the invite code, and the owner can delete the group.
+5. Redeploy. The Chat tab then supports username/password accounts, optional Google sign-in, guest mode, direct messages, groups with a 6-character invite code, contact search, a private chat with yourself, editing or deleting the messages you sent, an editable chat profile (photo, display name and short bio), and group profiles with owner/admin controls: the owner and admins can change the group name, photo and description, add or remove members, promote or demote admins, rotate the invite code, and the owner can delete the group.
 
-Without these variables the Chat tab shows "Chat is not available yet"; everything else keeps working. For a local emulator run, set `FIRESTORE_EMULATOR_HOST=127.0.0.1:8080` and `FIREBASE_PROJECT_ID=demo-padhai` instead of a service account.
+Without these variables the Chat tab shows "Chat is not available yet"; everything else keeps working. For a local emulator run, set `FIRESTORE_EMULATOR_HOST=127.0.0.1:8080` and `FIREBASE_PROJECT_ID=demo-neo` instead of a service account.
+
+### Optional: Google sign-in and guest mode
+
+Chat includes a one-tap **Continue as guest** button that needs no extra setup. Guest mode creates a `guest_…` account without a password. Its session is saved in this browser's `localStorage`, so signing out or clearing site data means the guest account cannot be opened again. Guests can still message, join groups, edit a profile and enable notifications like any other chat account.
+
+To turn on **Continue with Google**, create an OAuth 2.0 Client ID of type **Web application** in [Google Cloud Console → Credentials](https://console.cloud.google.com/apis/credentials). Add your site origin such as `https://revisedesk.vercel.app` (and `http://localhost:3000` for local testing) under **Authorized JavaScript origins**, then set `GOOGLE_CLIENT_ID` on the host and redeploy. The browser obtains a Google ID token and the server verifies its signature using Google's published keys, so no client secret is needed. Each Google account gets a separate Neo chat account (`g_…`, with your Google name as the display name); it is not linked to a username/password account. If `GOOGLE_CLIENT_ID` is missing, the sign-in screen explains that Google sign-in is not set up yet and username/password and guest mode keep working.
 
 ### Chat storage and free limits
 
@@ -106,14 +112,14 @@ Without these variables the Chat tab shows "Chat is not available yet"; everythi
 
 ### Notifications and alarms
 
-Open **Settings → Notifications & alarms** and tap **Enable notifications**. The chat list also shows an **Enable message alerts** button until this browser is registered. After permission is granted the browser receives a Web Push subscription, so a new message can show a notification with its text, the sender's name and the group name even when the app is in the background or the screen is locked. The system notification is shown even when another Revise Desk tab is visible, so two accounts open side by side do not silence each other. Incoming call offers send a high-priority push with a longer vibration pattern. Focus-timer alarms ring in the app and use a notification when the browser allows it.
+Open **Settings → Notifications & alarms** and tap **Enable notifications**. The chat list also shows an **Enable message alerts** button until this browser is registered. After permission is granted the browser receives a Web Push subscription, so a new message can show a notification with its text, the sender's name and the group name even when the app is in the background or the screen is locked. The system notification is shown even when another Neo tab is visible, so two accounts open side by side do not silence each other. Incoming call offers send a high-priority push with a longer vibration pattern. Focus-timer alarms ring in the app and use a notification when the browser allows it.
 
 The **Test alert** button shows a local notification and also asks the server to send a real Web Push to your signed-in chat account. The toast reports how many devices the server reached: if it says no device is subscribed, sign in to Chat on that phone or browser and tap **Enable message alerts** there.
 
 - No extra environment variables are needed. VAPID keys are generated once by the server and kept in the server-only Firestore document `meta/push`; set `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY` and `VAPID_SUBJECT` only if you want to manage them yourself.
 - Notifications require HTTPS (or localhost). On iPhone and iPad, web push generally works only after **Add to Home Screen**; Android Chrome, desktop Chrome, Edge and Firefox work directly. The app shows a reminder when alerts are enabled from an iPhone browser tab instead of the installed icon.
 - Every browser profile needs its own subscription. Enabling alerts on the laptop does not register a phone, and signing out keeps the browser subscription so another account on the same browser can still use it.
-- The notification sound, vibration and lock-screen display are controlled by the operating system and the browser's site settings. Do not disturb mode can silence them. The app asks for a short chime and vibrates, and an open or hidden tab also plays a short in-app chime after your first tap in the app (mobile browsers block audio until the page has been tapped once). On Android, long-press the Revise Desk notification and open its settings to make sure the channel is not set to Silent. On iPhone, check Settings → Notifications → Revise Desk → Sounds and the side mute switch.
+- The notification sound, vibration and lock-screen display are controlled by the operating system and the browser's site settings. Do not disturb mode can silence them. The app asks for a short chime and vibrates, and an open or hidden tab also plays a short in-app chime after your first tap in the app (mobile browsers block audio until the page has been tapped once). On Android, long-press the Neo notification and open its settings to make sure the channel is not set to Silent. On iPhone, check Settings → Notifications → Neo → Sounds and the side mute switch.
 - A completely powered-off phone cannot run a browser or service worker, so no web app can alert on it. Messages and calls can alert while the app is closed but the phone is on, if the browser allows background push.
 - If alerts are silent, check the site's notification permission, the device volume and Do Not Disturb, then use **Test alert** to confirm both display and server delivery.
 
@@ -126,7 +132,7 @@ The site's security headers allow camera and microphone for the app itself (`cam
 - **Built-in questions:** 12,000+ answers covering number names and Roman numerals, synonyms and antonyms, idioms, proverbs, phrasal verbs, collective nouns and one-word substitutions; 190+ countries and US states; the chemical elements and common compounds; inventions and discoveries; SI units, vitamins and the human body; history dates, US Presidents, books and authors, computer full forms, shortcuts and file types; national parks, monuments, organisations, sports and important days; plus the original science, social science, grammar and general-knowledge concepts.
 - **Maths with steps:** an exact maths engine (fractions, powers, roots, trigonometry, logs, factorials, combinations and permutations) solves linear, quadratic, cubic, higher-degree and rational equations, inequalities, systems of up to four equations by Gaussian elimination, rearranges formulas, factorises and expands polynomials (including integer-coefficient factorisations), differentiates and integrates polynomials plus basic trigonometric, exponential and logarithmic functions, and shows the working. It also handles coordinate geometry (distance, midpoint, slope, line equations), statistics (median, mode, range), sequences (next term, nth term of arithmetic/geometric patterns) and basic probability (coins, dice, cards, coloured balls). Word problems cover percentages and discounts, square roots, squares and cubes, LCM/HCF, averages, primes and factors, area, perimeter, volume, Pythagoras, simple and compound interest, profit and loss, speed and distance, unit conversion (length, mass, volume, time, data, °C/°F), factorials and multiplication tables.
 - **Multiple tutor chats:** switch between separate tutor conversations from the chat list beside the conversation, start a new chat at any time, and delete chats you no longer need. Each chat keeps its own messages, is titled from your first question and is saved in this browser.
-- **Conversation:** greetings, help, quiz guidance and study motivation.
+- **Conversation:** greetings, help, quiz guidance, study motivation and memory of earlier messages in each tutor chat (for example, “what was my previous message?” or “what was the first question I asked?”).
 - **Related questions:** after an answer it suggests nearby questions, so a student can keep exploring.
 - **Google fallback:** when the built-in bank has no confident answer, the reply includes a Google search link for the exact question (the link needs an internet connection).
 
@@ -150,7 +156,7 @@ What is a noun?
 | `tutor-kb.js`, `tutor-concepts.js` | The question-and-answer bank |
 | `bank.js`, `facts1.js`, `facts2.js`, `facts3.js` | Quiz question bank (shared with the tutor) |
 | `api/ai.js` | Optional Gemini proxy (tutor, task splitting, quiz writing) and keyless web search for unsure answers. Server-side key, input limits, per-IP rate limit |
-| `api/chat.js`, `api/store.js`, `api/push.js`, `chat.js` | Optional chat: accounts, profiles and avatars, direct messages, groups with admin controls, media messages, ringtones, Web Push notifications and WebRTC call signalling |
+| `api/chat.js`, `api/store.js`, `api/push.js`, `chat.js` | Optional chat: username/password accounts, Google sign-in, guest mode, profiles and avatars, direct messages, groups with admin controls, media messages, ringtones, Web Push notifications and WebRTC call signalling |
 | `api/upload.js`, `api/file.js` | Authenticated attachment uploads, plus the Firestore fallback that serves small files |
 | `scripts/migrate-upstash-to-firestore.js` | One-time copy of chat data from Upstash Redis to Firestore |
 | `server.js` | Zero-dependency Node server used by Render; serves the site and the API routes |

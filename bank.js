@@ -1,5 +1,5 @@
 "use strict";
-/* Padhai Desk offline question bank.
+/* Neo offline question bank.
    - Maths and Aptitude: generators that make a new problem with new numbers every time (effectively unlimited).
    - Other subjects: hand-written fact questions, added in the FACTS section below. */
 (function () {

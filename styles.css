@@ -257,6 +257,13 @@ label.lbl { display: block; font-size: 12px; font-weight: 600; color: var(--mute
 .authform { display: grid; gap: 8px; }
 .authform .chips { margin-bottom: 6px; }
 .authform .btn { margin-top: 8px; }
+.auth-alt { display: grid; gap: 8px; margin-top: 14px; }
+.auth-or { display: flex; align-items: center; gap: 10px; color: var(--muted); font-size: 12px; }
+.auth-or::before, .auth-or::after { content: ""; flex: 1; height: 1px; background: var(--line); }
+.google-btn-wrap { min-height: 40px; display: flex; align-items: center; justify-content: center; }
+.google-btn { justify-content: center; gap: 9px; width: 100%; }
+.google-btn .gmark { font: 700 15px var(--font-display); color: #4285f4; }
+.guest-btn { justify-content: center; }
 .chat-shell { display: grid; grid-template-columns: minmax(0, 1fr); height: calc(100dvh - 128px); min-height: 380px; max-height: 840px; }
 @media (max-width: 899px) {
   .chat-shell { height: calc(100dvh - 112px - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px)); max-height: none; }
@@ -294,10 +301,13 @@ label.lbl { display: block; font-size: 12px; font-weight: 600; color: var(--mute
 .rt b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
 .rl { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .unread { flex: none; min-width: 22px; height: 22px; padding: 0 6px; border-radius: 999px; background: var(--hi); color: #1c1a08; font-size: 12px; font-weight: 700; display: grid; place-items: center; }
-.main-top { display: flex; align-items: center; gap: 8px; padding: 10px 12px; border-bottom: 1px solid var(--line); min-height: 56px; }
-.main-top .ttl { flex: 1; min-width: 0; display: grid; }
-.main-top .ttl b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.main-top .ttl .small { overflow-wrap: anywhere; }
+.main-top { display: flex; align-items: center; gap: 8px; padding: 8px 12px; border-bottom: 1px solid var(--line); min-height: 56px; }
+.main-top .top-row { display: flex; align-items: center; gap: 8px; flex: 1 1 auto; min-width: 0; }
+.main-top .ttl { flex: 1; min-width: 0; display: grid; gap: 1px; line-height: 1.25; }
+.main-top .ttl b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 15.5px; }
+.main-top .ttl .small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.main-top .top-actions { display: flex; align-items: center; gap: 6px; flex: none; }
+.main-top .top-actions .btn, .main-top .top-actions .linkbtn { white-space: nowrap; }
 .msgs { flex: 1; min-height: 0; overflow-y: auto; padding: 12px; display: flex; flex-direction: column; gap: 6px; overscroll-behavior: contain; }
 .msg { position: relative; max-width: min(85%, 520px); padding: 8px 12px 6px; border-radius: 14px; background: var(--soft); align-self: flex-start; border-bottom-left-radius: 4px; }
 .msg.me { align-self: flex-end; background: var(--accent); color: var(--accent-ink); border-radius: 14px; border-bottom-right-radius: 4px; }
@@ -327,7 +337,17 @@ label.lbl { display: block; font-size: 12px; font-weight: 600; color: var(--mute
   .backbtn { display: none; }
   .tabs .dot { top: 14px; left: 34px; }
 }
-@media (max-width: 899px) { input, textarea, select { font-size: 16px; } }
+@media (max-width: 899px) {
+  input, textarea, select { font-size: 16px; }
+  /* Keep the chat title readable on narrow phones. Group actions get their
+     own row instead of competing with the avatar and title for width. */
+  .main-top { flex-wrap: wrap; gap: 6px; padding: 8px 10px; }
+  .main-top .top-row { flex: 1 1 100%; gap: 7px; }
+  .main-top .top-actions { flex: 1 1 100%; justify-content: flex-end; }
+  .main-top .top-actions .btn { min-height: 36px; }
+  .main-top .ttl b { font-size: 16px; }
+  .main-top .backbtn { padding-inline: 9px; font-size: 20px; line-height: 1; }
+}
 
 /* ---------- Chat media, emoji and calls ---------- */
 .chat-compose { flex-direction: column; align-items: stretch; gap: 6px; }

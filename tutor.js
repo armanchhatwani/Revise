@@ -1,5 +1,5 @@
 "use strict";
-/* Padhai Desk built-in tutor engine.
+/* Neo built-in tutor engine.
    Works fully in the browser: a searchable study bank of 12,000+ answers,
    plus a step-by-step maths solver. No API key required. */
 (function () {
@@ -766,24 +766,168 @@
 
   /* ---------- conversation ---------- */
   function helpText() {
-    return "I am Revise, your built-in study tutor. I can:\n" +
+    return "I am Neo, your built-in study tutor. I can:\n" +
       "• Solve maths with steps: 2x + 5 = 17, x^2 - 5x + 6 = 0, x + y = 5; 2x - y = 1, x^2 - 5x + 6 < 0\n" +
       "• Work with fractions, powers, roots, trigonometry, logs, LCM/HCF, percentages and word problems\n" +
       "• Factorise, expand, rearrange formulas, differentiate and integrate (polynomials, trig, exponential and log functions), and count combinations\n" +
       "• Coordinate geometry, statistics, sequences and probability: distance, midpoint, slope, median, mode, next terms, coins/dice/cards\n" +
       "• Answer " + entries.length.toLocaleString("en-IN") + " school questions: what is photosynthesis, capital of Australia, what is a noun\n" +
       "• Explain science, history, computers, English and general knowledge\n" +
+      "• Remember earlier messages in this chat and answer follow-ups about them\n" +
       "Ask a full question, for example: Why is the sky blue? Or solve 3x - 4 = 11.";
   }
-  function conversation(q, qt) {
+  function historyOf(history) {
+    if (!Array.isArray(history)) return [];
+    const out = [];
+    for (const m of history) {
+      if (!m || (m.role !== "user" && m.role !== "assistant")) continue;
+      const content = clean(m.content);
+      if (!content || /^(Thinking…|Searching the web…)$/i.test(content)) continue;
+      out.push({ role: m.role, content });
+    }
+    return out;
+  }
+  /* Understand common follow-up questions about this chat. The typo-tolerant
+     prev\w* match catches spellings such as "preveious" and "previos". */
+  function recallIntent(s) {
+    /* Count and topic questions do not always include words like "message"
+       or "question" ("what were we talking about?"). Check them first. */
+    const countCue = /\b(how many|how much)\b/.test(s) &&
+      /\b(question|questions|message|messages)\b/.test(s) &&
+      /\b(i|my|you|your|we|our)\b/.test(s) &&
+      (/\b(asked|answered|sent|received|wrote|written)\b/.test(s) || /\b(have|has|had|did)\b/.test(s));
+    const countCmd = /^count\b/.test(s) && /\b(question|questions|message|messages)\b/.test(s) &&
+      /\b(my|your|our)\b/.test(s);
+    if (countCue || countCmd) return { kind: "count" };
+
+    const askingWhere =
+      /\b(what|which)\b.*\b(we|you|i)\b.*\b(talk\w*|speak\w*|discuss\w*)\b/.test(s) ||
+      /^what (was|is) (our|the) (topic|subject|conversation)(?: in this chat| here)?$/.test(s);
+    if (askingWhere) return { kind: "topic" };
+
+    const msgWords = /\b(message|messages|question|questions|answer|answers|reply|replies|said|say|ask|asked|wrote|written|typed|sent|text|prompt|responded|response|explained|thing)\b/.test(s);
+    const repeatCue = /^(repeat|explain (that|it) again)\b/.test(s) ||
+      /^what was that\s*[?.!]*$/.test(s) ||
+      /\b(repeat (that|it|your answer|your reply)|say (that|it) again|explain (that|it) again)\b/.test(s);
+    if (!msgWords) {
+      if (repeatCue) return { kind: "recall", target: "assistant", ord: -1 };
+      return null;
+    }
+    /* Require a first-person/chat reference so school questions such as
+       "previous year question paper" or "first question of the chapter" are
+       not mistaken for questions about this conversation. */
+    const chatCue = /\b(i|me|my|mine|you|your|we|us|our)\b/.test(s) || /\b(asked|answered|said|told|sent|wrote|typed|responded)\b/.test(s);
+    const prev = /\b(prev\w*|last|earlier|prior|former|above|before)\b/.test(s);
+    const hasOrd = /\b(first|second|third|1st|2nd|3rd)\b/.test(s);
+    const ordCue = hasOrd && chatCue &&
+      /\b(message|messages|question|questions|answer|answers|reply|replies|thing)\b/.test(s);
+    const didCue = /\bwhat (did|do|have|had) (i|you|we) (just )?(ask|say|write|type|send|text|answer|reply|tell me|explain)\b/.test(s);
+    /* Anchor the "what was ..." form: "what was the answer to 2 + 2?" is a
+       real question, while "what was my previous answer?" is chat recall. */
+    const wasCue = /\bwhat (was|were|is|are) (my|your|the) (?:prev\w*|last|first|second|third|earlier|prior)?\s*(?:message|messages|question|questions|answer|answers|reply|replies|prompt)(?: in this chat| in the chat| here)?$/.test(s);
+    const justDid = /\b(what|which)\b.*\b(did|was|were|have|had)\b.*\b(just|above|before)\b/.test(s);
+    if (!chatCue) return null;
+    if (!prev && !ordCue && !didCue && !wasCue && !justDid && !repeatCue) return null;
+    const saysYou = /\byour\b|\byou\b/.test(s);
+    const saysMe = /\bmy\b|\bi\b|\bme\b|\bmine\b/.test(s);
+    const assistantCue = /\b(answer|answers|reply|replies|said|say|wrote|written|responded|response|explain|explained)\b/.test(s);
+    const userCue = /\b(message|messages|question|questions|asked|ask|said|say|wrote|written|typed|sent|text|prompt)\b/.test(s);
+    let target = "user";
+    if (saysYou && assistantCue && !saysMe) target = "assistant";
+    else if (saysYou && assistantCue && !/\b(my|i)\b/.test(s)) target = "assistant";
+    else if (saysYou && /\b(say|said|answer|answered|reply|replied|explain|explained)\b/.test(s) && !/\b(my|i)\b/.test(s)) target = "assistant";
+    if (!userCue && !saysMe && target !== "assistant") target = "assistant";
+    let ord = -1;
+    if (/\bfirst\b|\b1st\b/.test(s)) ord = 0;
+    else if (/\bsecond\b|\b2nd\b/.test(s)) ord = 1;
+    else if (/\bthird\b|\b3rd\b/.test(s)) ord = 2;
+    return { kind: "recall", target, ord };
+  }
+  function recallAnswer(q, history) {
+    const s = norm(q);
+    const intent = recallIntent(s);
+    if (!intent) return null;
+    const hist = historyOf(history);
+    const users = hist.filter(m => m.role === "user");
+    const bots = hist.filter(m => m.role === "assistant");
+    if (intent.kind === "count") {
+      const askingYou = /\byou\b|\byour\b/.test(s) && !/\bmy\b|\bi\b/.test(s);
+      if (askingYou) {
+        return { text: "I have answered " + bots.length + " question" + (bots.length === 1 ? "" : "s") + " in this chat so far.", related: [] };
+      }
+      return { text: "You have asked " + users.length + " question" + (users.length === 1 ? "" : "s") + " in this chat so far.", related: [] };
+    }
+    if (intent.kind === "topic") {
+      if (!users.length) return { text: "We have not discussed a topic in this chat yet. Ask me a question to get started.", related: [] };
+      const last = users[users.length - 1].content;
+      let text = "We were talking about:\n“" + last + "”";
+      if (bots.length) {
+        const lastReply = bots[bots.length - 1].content;
+        if (lastReply && lastReply !== last) text += "\n\nMy last reply began:\n“" + (lastReply.length > 260 ? lastReply.slice(0, 260).trim() + "…" : lastReply) + "”";
+      }
+      return { text, related: [] };
+    }
+    const list = intent.target === "assistant" ? bots : users;
+    if (!list.length) {
+      return {
+        text: intent.target === "assistant"
+          ? "I have not answered an earlier question in this chat yet."
+          : "You have not sent an earlier message in this chat yet. This is your first one here.",
+        related: []
+      };
+    }
+    let item;
+    if (intent.ord >= 0) {
+      if (!list[intent.ord]) {
+        return { text: "There " + (list.length === 1 ? "is only 1" : "are only " + list.length) + " " + (intent.target === "assistant" ? "reply" : "question") + " from " + (intent.target === "assistant" ? "me" : "you") + " in this chat so far.", related: [] };
+      }
+      item = list[intent.ord];
+    } else {
+      item = list[list.length - 1];
+    }
+    const limits = 900;
+    const body = item.content.length > limits ? item.content.slice(0, limits).trim() + "…" : item.content;
+    const ordinal = intent.ord === 0 ? "first" : intent.ord === 1 ? "second" : intent.ord === 2 ? "third" : "previous";
+    const label = intent.target === "assistant"
+      ? (intent.ord >= 0 ? "My " + ordinal + " reply was:" : "My previous reply was:")
+      : (intent.ord >= 0 ? "Your " + ordinal + " question was:" : "Your previous message was:");
+    return { text: label + "\n“" + body + "”", related: [] };
+  }
+  function isLikelyGibberish(q) {
+    const t = norm(q);
+    if (!t) return true;
+    const parts = t.split(" ").filter(Boolean);
+    if (!parts.length) return true;
+    if (parts.length === 1) {
+      const w = parts[0];
+      if (w.length < 3) return true;
+      if (/^([a-z])\1+$/.test(w)) return true;                 /* uuu, aaaa */
+      if (/^[a-z]+$/.test(w) && !/[aeiouy]/.test(w) && w.length <= 4) return true; /* xyz, asdf */
+      if (/^[a-z]+$/.test(w) && /[bcdfghjklmnpqrstvwxz]{5,}/.test(w)) return true;
+    }
+    return parts.every(w => /^([a-z])\1+$/.test(w) || (/^[a-z]+$/.test(w) && !/[aeiouy]/.test(w) && w.length <= 4));
+  }
+  function gibberishReply(q) {
+    const shown = clean(q).slice(0, 60);
+    return {
+      text: "I’m not sure what “" + shown + "” means, so I don’t want to guess with a random web result. Could you type the full question or topic? For example:\n• What is photosynthesis?\n• What is the capital of Australia?\n• Solve 2x + 5 = 17",
+      related: ["What is photosynthesis?", "What is the capital of Australia?", "Solve 2x + 5 = 17"]
+    };
+  }
+  function conversation(q, qt, history) {
     const s = norm(q);
     if (!s) return null;
+    const memory = recallAnswer(q, history);
+    if (memory) return memory;
     if (/^(hi|hello|hey|yo|namaste|good morning|good afternoon|good evening)\b/.test(s) || /\bhow are you\b/.test(s)) {
-      return { text: "Hello! I am Revise, your study tutor. Ask me a question, or try:\n• What is photosynthesis?\n• Solve 2x + 5 = 17\n• What is the capital of Australia?", related: ["What is photosynthesis?", "Solve 2x + 5 = 17", "What is the capital of Australia?"] };
+      return { text: "Hello! I am Neo, your study tutor. Ask me a question, or try:\n• What is photosynthesis?\n• Solve 2x + 5 = 17\n• What is the capital of Australia?", related: ["What is photosynthesis?", "Solve 2x + 5 = 17", "What is the capital of Australia?"] };
     }
     if (/\b(thank you|thanks|thx)\b/.test(s)) return { text: "You are welcome. Keep going, one small step at a time.", related: [] };
+    if (/^(ok|okay|k|alright|got it|fine|cool|nice|great|yes|no|yeah|nope)\b/.test(s)) {
+      return { text: "Got it. Ask me another question whenever you are ready.", related: [] };
+    }
     if (/^(bye|goodbye|see you)\b/.test(s)) return { text: "Goodbye. Come back whenever you want to revise.", related: [] };
-    if (/\b(who are you|your name|what are you)\b/.test(s)) return { text: "I am Revise, a built-in study tutor. I answer from a bank of school questions and can solve maths step by step. The AI tutor gives longer answers when the site owner switches it on.", related: ["What can you do?", "What is photosynthesis?"] };
+    if (/\b(who are you|your name|what are you)\b/.test(s)) return { text: "I am Neo, a built-in study tutor. I answer from a bank of school questions, remember this chat, and can solve maths step by step. The AI tutor gives longer answers when the site owner switches it on.", related: ["What can you do?", "What is photosynthesis?"] };
     if (/\bchief minister\b|\bcm of\b|\bwho is the cm\b/.test(s)) {
       if (/\brole|what does|work|powers?|functions?|duties|responsib/.test(s)) {
         return {
@@ -810,11 +954,11 @@
   function looksLikeEquation(s) {
     return /[=]/.test(s) && /[0-9a-z]/i.test(s) && /[+\-*/^]|(?:^|[^a-z])[a-z](?:[^a-z]|$)/i.test(s);
   }
-  function answer(q) {
+  function answer(q, opts) {
     const text = clean(q);
     if (!text) return { text: "Type a question and I will try to answer it.", related: [] };
     const qt = [...new Set(tokens(text))];
-    const chat = conversation(text, qt);
+    const chat = conversation(text, qt, opts && opts.history);
     if (chat) return chat;
 
     const math = tryMath(text);
@@ -829,6 +973,7 @@
     const ranked = rank(text);
     const list = ranked.list;
     if (!list.length) {
+      if (isLikelyGibberish(text)) return gibberishReply(text);
       return {
         text: "I could not find that in my built-in bank yet. Try a shorter question with the topic, for example:\n• What is photosynthesis?\n• What is the capital of Australia?\n• Solve 2x + 5 = 17",
         related: ["What is photosynthesis?", "What is the capital of Australia?", "Solve 2x + 5 = 17"],
@@ -849,6 +994,7 @@
       };
     }
     const related = uniqueQuestions(list, [], 3);
+    if (isLikelyGibberish(text)) return gibberishReply(text);
     const suggestion = related.length ? "\n\nClosest questions I can answer:\n• " + related.join("\n• ") : "";
     return {
       text: "I am not sure about that exact question yet. Try rephrasing it with the topic name, or ask a related question." + suggestion,

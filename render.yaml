@@ -1,9 +1,9 @@
-# Render Blueprint for Padhai Desk.
+# Render Blueprint for Neo.
 # Deploy: push this folder to GitHub, then in Render choose New > Blueprint
 # and pick the repository. Set the secret values in the Render dashboard when asked.
 services:
   - type: web
-    name: padhai-desk
+    name: neo-study-desk
     runtime: node
     plan: free
     buildCommand: npm install
@@ -22,6 +22,9 @@ services:
       - key: FIREBASE_SERVICE_ACCOUNT
         sync: false
       - key: CHAT_SECRET
+        sync: false
+      # Optional: Google sign-in for Chat. Set the OAuth Web client ID here.
+      - key: GOOGLE_CLIENT_ID
         sync: false
       - key: UPSTASH_REDIS_REST_URL
         sync: false

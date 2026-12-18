@@ -1,5 +1,5 @@
 "use strict";
-/* Padhai Desk tutor concept answers: science, social science, computer,
+/* Neo tutor concept answers: science, social science, computer,
    English grammar and general knowledge. Plain text, no markdown. */
 (function () {
   const KB = [];

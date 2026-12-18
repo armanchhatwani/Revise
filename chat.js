@@ -1,5 +1,5 @@
 "use strict";
-/* Padhai Desk chat: sign in, direct messages, group chats, media and calls.
+/* Neo chat: sign in, direct messages, group chats, media and calls.
    Talks to /api/chat (messages and WebRTC signalling) and /api/upload (Vercel Blob). */
 (function () {
   const API = "/api/chat", UPLOAD = "/api/upload", TOKEN_KEY = "padhai-chat-v1", SEEN_KEY = "padhai-chat-seen-v1", PUSH_KEY = "padhai-push-key-v1";
@@ -15,7 +15,7 @@
     search: "", edit: null, menu: 0, menuBelow: false, delConfirm: 0, ev: {},
     profileOpen: false, pending: null, avatarBusy: false, backend: "",
     groupOpen: false, groupInfo: null, groupDraft: null, groupBusy: false, groupAvatarBusy: false,
-    groupConfirm: "", groupNew: "", pushOn: false, pushBusy: false, pendingRoom: ""
+    groupConfirm: "", groupNew: "", pushOn: false, pushBusy: false, pendingRoom: "", googleClientId: ""
   };
   let pollT = null, listT = null, sigT = null;
 
@@ -44,7 +44,11 @@
     member_exists: "That person is already in the group.", cannot_remove_owner: "The group owner cannot be removed.",
     use_leave: "Use Leave group to remove yourself.", not_allowed: "Only the group owner can change another admin.",
     owner_admin: "The owner is always an admin.", bad_subscription: "This browser could not register for notifications.",
-    push_not_configured: "Notifications are not available on this site right now."
+    push_not_configured: "Notifications are not available on this site right now.",
+    google_not_configured: "Google sign-in is not set up on this site yet. Use a username or continue as guest.",
+    google_failed: "Google sign-in could not be verified. Please try again.",
+    google_conflict: "That Google account could not be linked. Try again or continue as guest.",
+    try_again: "That did not work. Please try again."
   };
   const say = e => toast(ERR[e && e.code] || "Something went wrong. Try again.");
 
@@ -81,8 +85,8 @@
     C.profile = j.profile || { name: j.name, display: j.name, bio: "", avatar: "" };
     try { localStorage.setItem(TOKEN_KEY, JSON.stringify({ token: j.token, name: j.name })); } catch (e) {}
     C.rooms = []; C.cur = null; C.msgs = new Map(); C.panel = ""; C.search = ""; C.edit = null; C.menu = 0; C.delConfirm = 0; C.ev = {}; C.profileOpen = false; C.pending = null;
-    C.groupOpen = false; C.groupInfo = null; C.groupDraft = null; C.groupConfirm = ""; C.groupNew = "";
-    refreshRooms().then(() => { startTimers(); return openPendingRoom(); }).catch(() => {}); refreshProfile(); syncPush().catch(() => {}); render();
+    C.groupOpen = false; C.groupInfo = null; C.groupDraft = null; C.groupConfirm = ""; C.groupNew = ""; C.pushOn = false;
+    refreshRooms().then(() => { startTimers(); return openPendingRoom(); }).catch(() => {}); refreshProfile(); syncPush().then(ok => { if (ok) render(); }).catch(() => {}); render();
   }
   function signOut(expired) {
     stopPush().catch(() => {});
@@ -203,7 +207,7 @@
   const isStandalone = () => {
     try { return navigator.standalone === true || matchMedia("(display-mode: standalone)").matches; } catch (e) { return false; }
   };
-  const iosPushHint = "On iPhone or iPad, first tap Share → Add to Home Screen, open Revise Desk from the new icon, then enable alerts there.";
+  const iosPushHint = "On iPhone or iPad, first tap Share → Add to Home Screen, open Neo from the new icon, then enable alerts there.";
   async function syncPush() {
     if (!C.token || !("Notification" in window) || Notification.permission !== "granted") { C.pushOn = false; return false; }
     const reg = await pushRegistration();
@@ -243,12 +247,12 @@
     } catch (e) {}
   }
   async function enablePush() {
-    if (!C.token) { toast("Sign in to chat first, then enable message alerts."); return false; }
+    if (!C.token) { toast("Sign in to chat or continue as guest first, then enable message alerts."); return false; }
+    if (isIOS() && !isStandalone()) { toast(iosPushHint); return false; }
     if (!("Notification" in window) || !("PushManager" in window)) {
-      toast(isIOS() && !isStandalone() ? iosPushHint : "This browser does not support background notifications.");
+      toast("This browser does not support background notifications.");
       return false;
     }
-    if (isIOS() && !isStandalone()) { toast(iosPushHint); return false; }
     if (Notification.permission === "denied") { toast("Notifications are blocked. Allow them in your browser's site settings."); return false; }
     if (Notification.permission !== "granted") {
       let p = "denied";
@@ -257,8 +261,8 @@
     }
     try {
       const ok = await syncPush();
-      if (ok && view()) render();
-      toast(ok ? "Message, call and timer alerts are on." : (isIOS() && !isStandalone() ? iosPushHint : "Could not turn on background alerts for this browser."));
+      if (ok) render();
+      toast(ok ? "Message and call alerts are on, even when Neo is closed." : (isIOS() && !isStandalone() ? iosPushHint : "Could not turn on background alerts for this browser."));
       return ok;
     } catch (e) { toast(ERR.bad_subscription); return false; }
   }
@@ -287,6 +291,69 @@
   }
 
   /* ---------- actions ---------- */
+  let googleScript = null, googleInitFor = "", authBusy = false;
+  function loadGoogle() {
+    if (window.google && window.google.accounts && window.google.accounts.id) return Promise.resolve(true);
+    if (googleScript) return googleScript;
+    googleScript = new Promise(resolve => {
+      const s = document.createElement("script");
+      s.src = "https://accounts.google.com/gsi/client";
+      s.async = true; s.defer = true;
+      s.onload = () => resolve(!!(window.google && window.google.accounts && window.google.accounts.id));
+      s.onerror = () => { googleScript = null; resolve(false); };
+      document.head.append(s);
+    });
+    return googleScript;
+  }
+  async function onGoogleCredential(resp) {
+    const credential = resp && resp.credential;
+    if (!credential) { toast("Google sign-in was cancelled."); return; }
+    if (authBusy || C.token) return;
+    authBusy = true;
+    try { setSession(await api({ action: "google", credential })); }
+    catch (er) { say(er); }
+    finally { authBusy = false; }
+  }
+  async function mountGoogleButton() {
+    const el = $("#googleBtn"); if (!el || !C.googleClientId) return;
+    const loaded = await loadGoogle();
+    if (!$("#googleBtn") || C.token) return;
+    if (!loaded) {
+      el.replaceChildren(h("span", { class: "small muted" }, "Google sign-in could not load. Check your connection or use a username."));
+      return;
+    }
+    try {
+      if (googleInitFor !== C.googleClientId) {
+        window.google.accounts.id.initialize({
+          client_id: C.googleClientId, callback: onGoogleCredential,
+          auto_select: false, cancel_on_tap_outside: true, ux_mode: "popup"
+        });
+        googleInitFor = C.googleClientId;
+      }
+      el.replaceChildren();
+      window.google.accounts.id.renderButton(el, {
+        theme: "outline", size: "large", text: "continue_with", shape: "pill", width: 280
+      });
+    } catch (e) {
+      el.replaceChildren(h("span", { class: "small muted" }, "Google sign-in is unavailable right now. Use a username or guest mode."));
+    }
+  }
+  function authDivider() { return h("div", { class: "auth-or", role: "separator" }, h("span", {}, "or")); }
+  function googleAuth() {
+    if (C.googleClientId) return h("div", { class: "google-btn-wrap", id: "googleBtn" });
+    return h("button", { class: "btn ghost google-btn", type: "button", onclick: () => toast(ERR.google_not_configured) },
+      h("span", { class: "gmark", "aria-hidden": "true" }, "G"), "Continue with Google");
+  }
+  async function guestAuth() {
+    if (authBusy || C.token) return;
+    authBusy = true;
+    try {
+      const j = await api({ action: "guest" });
+      setSession(j);
+      toast("You are in as a guest. Signing out or clearing site data ends this guest session for good.");
+    } catch (er) { say(er); }
+    finally { authBusy = false; }
+  }
   async function submitAuth(e) {
     e.preventDefault(); const f = e.target, btn = $("button[type=submit]", f); btn.disabled = true;
     try { setSession(await api({ action: C.mode === "signin" ? "login" : "register", name: f.u.value, password: f.p.value })); }
@@ -408,7 +475,8 @@
   async function showMembers() {
     try {
       const j = await api({ action: "members", room: C.cur }); const r = C.rooms.find(x => x.id === C.cur);
-      $("#chatInfo").textContent = (r && r.code ? "Invite code " + r.code + " · " : "") + "Members: " + j.members.join(", ");
+      const info = (r && r.code ? "Invite code " + r.code + " · " : "") + "Members: " + j.members.join(", ");
+      const el = $("#chatInfo"); if (el) { el.textContent = info; el.title = info; }
     } catch (er) { say(er); }
   }
 
@@ -907,7 +975,7 @@
           if (CALL.incoming && CALL.callId === s.callId) { endCall({ notify: false, silent: true }); toast("Missed call."); }
         }, 45000);
         renderCall();
-        try { if (window.REVISE_RING) window.REVISE_RING.start(); } catch (e) {}
+        try { const ring = window.NEO_RING || window.REVISE_RING; if (ring) ring.start(); } catch (e) {}
         if (!peerRoom.avatar) refreshRooms().then(() => {
           const r = C.rooms.find(x => x.id === CALL.room);
           if (r && r.avatar) CALL.peerAvatar = r.avatar;
@@ -935,7 +1003,7 @@
 
   async function acceptCall() {
     const inc = CALL.incoming; if (!inc) return;
-    try { if (window.REVISE_RING) window.REVISE_RING.stop(); } catch (e) {}
+    try { const ring = window.NEO_RING || window.REVISE_RING; if (ring) ring.stop(); } catch (e) {}
     const isVideo = inc.media === "video";
     if (C.cur !== inc.room) openRoom(inc.room);
     CALL.incoming = null; CALL.state = "connecting"; renderCall();
@@ -966,7 +1034,7 @@
     const was = CALL.state, room = CALL.room, callId = CALL.callId, media = CALL.media;
     const notify = opts.notify !== false && was !== "idle" && !!room && !!callId;
     clearTimeout(CALL.ringT); clearInterval(CALL.tickT); CALL.ringT = null; CALL.tickT = null;
-    try { if (window.REVISE_RING) window.REVISE_RING.stop(); } catch (e) {}
+    try { const ring = window.NEO_RING || window.REVISE_RING; if (ring) ring.stop(); } catch (e) {}
     if (CALL.stream) { try { CALL.stream.getTracks().forEach(t => t.stop()); } catch (e) {} }
     if (CALL.pc) { try { CALL.pc.close(); } catch (e) {} }
     Object.assign(CALL, { pc: null, stream: null, remote: null, room: "", peer: "", peerAvatar: "", callId: "", media: "audio", role: "", state: "idle", incoming: null, pendingIce: [], startedAt: 0, muted: false, camOff: false });
@@ -1055,9 +1123,19 @@
           ["signin", "register"].map(m => h("button", { class: "chip", type: "button", "aria-pressed": String(C.mode === m), onclick: () => { C.mode = m; render(); } }, m === "signin" ? "Sign in" : "Create account"))),
         ...input("au", "Username", "text", { maxlength: "20", autocapitalize: "none", spellcheck: "false", autocomplete: "username" }),
         ...input("ap", "Password", "password", { minlength: "6", maxlength: "100", autocomplete: C.mode === "signin" ? "current-password" : "new-password" }),
-        h("button", { class: "btn", type: "submit" }, C.mode === "signin" ? "Sign in" : "Create account"),
-        h("p", { class: "small muted" }, "Your username is what friends search for. Be kind, and never share your address, phone number or password in chat."));
-      root.replaceChildren(h("div", { class: "authbox" }, h("h2", {}, "Chat with classmates"), h("p", { class: "muted", style: "margin:4px 0 14px" }, "Message one person or make a study group."), f)); return;
+        h("button", { class: "btn", type: "submit" }, C.mode === "signin" ? "Sign in" : "Create account"));
+      const alt = h("div", { class: "auth-alt" },
+        authDivider(),
+        googleAuth(),
+        h("button", { class: "btn ghost guest-btn", type: "button", onclick: guestAuth }, "Continue as guest"),
+        h("p", { class: "small muted" }, "Guest mode lets you chat right away without a password. It works on this browser only: signing out or clearing site data means the guest account cannot be recovered."));
+      root.replaceChildren(h("div", { class: "authbox" },
+        h("h2", {}, "Chat with classmates"),
+        h("p", { class: "muted", style: "margin:4px 0 14px" }, "Message one person or make a study group."),
+        f, alt,
+        h("p", { class: "small muted", style: "margin-top:12px" }, "Your username is what friends search for. Be kind, and never share your address, phone number or password in chat.")));
+      setTimeout(mountGoogleButton, 0);
+      return;
     }
     const panel = C.panel ? h("form", { class: "panelform", onsubmit: submitPanel },
       h("label", { class: "lbl", for: "panelIn" }, C.panel === "dm" ? "Contact's username" : C.panel === "new" ? "Group name" : "Invite code (6 characters)"),
@@ -1086,7 +1164,7 @@
       h("section", { class: "chat-main", "aria-label": "Conversation" },
         h("div", { class: "main-top", id: "mainTop" }),
         !C.pushOn ? h("div", { class: "push-banner" },
-          h("span", {}, "🔔 Enable alerts for messages and calls when this app is closed."),
+          h("span", {}, "🔔 Enable alerts so messages and calls reach you even when Neo is closed."),
           h("button", { class: "btn sm", type: "button", onclick: () => enablePush() }, "Enable")) : null,
         h("div", { class: "msgs", id: "msgs", role: "log", "aria-live": "polite" }),
         h("form", { class: "chat-compose", id: "chatForm", onsubmit: e => { e.preventDefault(); send(); } },
@@ -1144,13 +1222,23 @@
     const sub = r.type === "group" ? (r.code ? "Invite code " + r.code + " · " : "") + r.members + " members" + (r.role === "owner" ? " · owner" : r.role === "admin" ? " · admin" : "") :
       self ? "Message yourself" :
       (r.display && r.display !== r.name ? "@" + r.name : "Direct message") + (r.bio ? " · " + r.bio : "");
-    t.replaceChildren(...[h("button", { class: "btn ghost sm backbtn", type: "button", onclick: () => { C.cur = null; C.edit = null; C.menu = 0; render(); } }, "‹ Chats"),
-      avatar(r.avatar, r.name, "sm"),
-      h("div", { class: "ttl" }, h("b", {}, labelOf(r)), h("span", { class: "small muted", id: "chatInfo" }, sub)),
-      r.type === "dm" && !self ? h("button", { class: "iconbtn callicon", type: "button", title: "Voice call", "aria-label": "Voice call", onclick: () => startCall("audio") }, "📞") : null,
-      r.type === "dm" && !self ? h("button", { class: "iconbtn callicon", type: "button", title: "Video call", "aria-label": "Video call", onclick: () => startCall("video") }, "🎥") : null,
-      r.type === "group" ? h("button", { class: "btn ghost sm", type: "button", onclick: openGroupInfo }, "Group info") : null,
-      r.type === "group" && r.role === "owner" ? null : h("button", { class: "linkbtn danger", type: "button", id: "leaveBtn", onclick: leave }, "Leave")].filter(Boolean));
+    const calls = r.type === "dm" && !self ? [
+      h("button", { class: "iconbtn callicon", type: "button", title: "Voice call", "aria-label": "Voice call", onclick: () => startCall("audio") }, "📞"),
+      h("button", { class: "iconbtn callicon", type: "button", title: "Video call", "aria-label": "Video call", onclick: () => startCall("video") }, "🎥")
+    ] : [];
+    const groupActions = r.type === "group" ? h("div", { class: "top-actions group-actions" },
+      h("button", { class: "btn ghost sm", type: "button", onclick: openGroupInfo }, "Group info"),
+      r.role === "owner" ? null : h("button", { class: "linkbtn danger", type: "button", id: "leaveBtn", onclick: leave }, "Leave")
+    ) : null;
+    t.replaceChildren(
+      h("div", { class: "top-row" },
+        h("button", { class: "btn ghost sm backbtn", type: "button", title: "Back to chats", "aria-label": "Back to chats", onclick: () => { C.cur = null; C.edit = null; C.menu = 0; render(); } }, "‹"),
+        avatar(r.avatar, r.name, "sm"),
+        h("div", { class: "ttl" },
+          h("b", { title: labelOf(r) }, labelOf(r)),
+          h("span", { class: "small muted", id: "chatInfo", title: sub }, sub)),
+        ...calls),
+      groupActions);
   }
   function mediaNode(m) {
     const url = safeBlob(m.url);
@@ -1202,11 +1290,11 @@
   /* ---------- start ---------- */
   async function init() {
     render();
-    try { const r = await fetch(API); const j = r.ok ? await r.json() : null; C.ok = !!(j && j.ok); C.backend = (j && j.mode) || ""; } catch (e) { C.ok = false; }
+    try { const r = await fetch(API); const j = r.ok ? await r.json() : null; C.ok = !!(j && j.ok); C.backend = (j && j.mode) || ""; C.googleClientId = (j && j.googleClientId) || ""; } catch (e) { C.ok = false; C.googleClientId = ""; }
     if (C.ok) {
       try { const r = await fetch(UPLOAD); const j = r.ok ? await r.json() : null; C.upload = !!(j && j.ok); } catch (e) { C.upload = false; }
     } else { C.upload = false; }
-    render(); if (C.ok && C.token) { await refreshRooms(); refreshProfile(); startTimers(); syncPush().catch(() => {}); openPendingRoom(); }
+    render(); if (C.ok && C.token) { await refreshRooms(); refreshProfile(); startTimers(); syncPush().then(ok => { if (ok) render(); }).catch(() => {}); openPendingRoom(); }
   }
   function pushBeep() {
     /* Tabs in one browser profile share localStorage, so a push that reaches
@@ -1221,22 +1309,38 @@
     try { NOTIFY.beep("message"); } catch (e) {}
   }
   window.addEventListener("hashchange", () => { if (view() && C.token) { refreshRooms(); poll(); pollSignals(); } });
-  document.addEventListener("visibilitychange", () => { if (!document.hidden && C.token) { refreshRooms(); if (view()) poll(); pollSignals(); openPendingRoom(); } });
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden && C.token) {
+      refreshRooms(); if (view()) poll(); pollSignals(); openPendingRoom();
+      if ("Notification" in window && Notification.permission === "granted") {
+        const wasPush = C.pushOn;
+        syncPush().then(ok => { if (ok !== wasPush) render(); }).catch(() => {});
+      }
+    }
+  });
+  let lastPushKey = "", lastPushAt = 0, lastOpenKey = "", lastOpenAt = 0;
+  function handlePushMessage(payload) {
+    const now = Date.now(), key = JSON.stringify(payload || {});
+    if (key === lastPushKey && now - lastPushAt < 200) return;
+    lastPushKey = key; lastPushAt = now;
+    if (!payload.call && document.hidden) pushBeep();
+    if (C.token) { refreshRooms(); if (view()) poll(); pollSignals(); }
+  }
+  function handleOpenRoom(room) {
+    const now = Date.now(), key = String(room || "");
+    if (key === lastOpenKey && now - lastOpenAt < 300) return;
+    lastOpenKey = key; lastOpenAt = now;
+    if (!C.token) return;
+    if (room) C.pendingRoom = room;
+    if (location.hash !== "#chat") location.hash = "chat";
+    openPendingRoom();
+    pollSignals();
+  }
   if ("serviceWorker" in navigator) {
     navigator.serviceWorker.addEventListener("message", e => {
       const data = e.data || {};
-      if (data.type === "revise-push") {
-        const payload = data.payload || {};
-        if (!payload.call && document.hidden) pushBeep();
-        if (C.token) { refreshRooms(); if (view()) poll(); pollSignals(); }
-        return;
-      }
-      if (data.type === "revise-open-room" && C.token) {
-        if (data.room) C.pendingRoom = data.room;
-        if (location.hash !== "#chat") location.hash = "chat";
-        openPendingRoom();
-        pollSignals();
-      }
+      if (data.type === "neo-push" || data.type === "revise-push") { handlePushMessage(data.payload || {}); return; }
+      if (data.type === "neo-open-room" || data.type === "revise-open-room") handleOpenRoom(data.room || "");
     });
   }
   document.addEventListener("click", e => {
@@ -1251,9 +1355,7 @@
     if (C.groupOpen) closeGroupInfo();
     else if (C.profileOpen) closeProfile();
   });
-  window.REVISE_CHAT_PROFILE = openProfile;
-  window.REVISE_CHAT_PUSH = enablePush;
-  window.REVISE_CHAT_TEST_PUSH = async () => {
+  async function testPush() {
     if (!C.token) return { ok: false, signedOut: true };
     try {
       const j = await api({ action: "pushTest" });
@@ -1262,11 +1364,20 @@
            Replace this browser's subscription so the next try can succeed. */
         try { localStorage.removeItem(PUSH_KEY); } catch (e) {}
         const fixed = await syncPush();
+        if (fixed) render();
         return Object.assign({ ok: true, resubscribed: fixed }, j);
       }
       return Object.assign({ ok: true }, j);
     } catch (e) { return { ok: false, error: (e && e.code) || "upstream_error" }; }
-  };
+  }
+  window.NEO_CHAT_PROFILE = openProfile;
+  window.NEO_CHAT_PUSH = enablePush;
+  window.NEO_CHAT_TEST_PUSH = testPush;
+  window.NEO_CHAT_GROUP = openGroupInfo;
+  /* Legacy aliases keep older cached pages working after an update. */
+  window.REVISE_CHAT_PROFILE = openProfile;
+  window.REVISE_CHAT_PUSH = enablePush;
+  window.REVISE_CHAT_TEST_PUSH = testPush;
   window.REVISE_CHAT_GROUP = openGroupInfo;
   window.addEventListener("pagehide", () => { if (CALL.state !== "idle" || CALL.incoming) endCall({ notify: true, silent: true }); });
   init();

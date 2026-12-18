@@ -1,5 +1,5 @@
 "use strict";
-/* Revise Desk maths engine.
+/* Neo maths engine.
    A self-contained school-maths solver: exact fractions, a safe expression
    parser, polynomial and rational equations, linear systems, inequalities,
    algebra, calculus, counting, coordinate geometry, statistics, sequences
@@ -784,6 +784,7 @@
       .replace(/^(?:the\s+)?(?:system|equations?|equation)\s+(?:of\s+)?/i, "")
       .replace(/^for\s+[a-z]\s*[:=]\s*/i, "")
       .replace(/^(?:if|given|where)\s+/i, "")
+      .replace(/^[,;:\s]+|[,;.\s]+$/g, "")
       .trim();
   }
   function eqLabel(left, right, rel) {
@@ -1575,6 +1576,12 @@
   function extractTarget(s) {
     let target = "";
     let text = s;
+    /* "solve for m and n", "solve for x, y" and "solve for m & n": remove
+       the whole list instead of leaving the other variables behind. */
+    const multi = /\bsolve\s+for\s+([a-z](?:\s*(?:,|&|\band\b)\s*[a-z])+)\b\s*[,;:=]?\s*/i.exec(s);
+    if (multi) {
+      return { text: s.replace(multi[0], " ").replace(/\s+/g, " ").trim(), target: "" };
+    }
     let m = /\bsolve\s+for\s+([a-z])\b/i.exec(s);
     let kind = "solvefor";
     if (!m) { m = /\bmake\s+([a-z])\s+(?:the\s+)?subject\b/i.exec(s); kind = "make"; }
