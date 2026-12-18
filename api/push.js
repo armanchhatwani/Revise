@@ -1,5 +1,5 @@
 "use strict";
-/* Web Push for Revise Desk chat alerts.
+/* Web Push for Neo chat alerts.
    Subscriptions are stored per account in chat storage. VAPID keys are read
    from the environment, or generated once and kept in the server-only meta
    collection so notifications work without extra setup. */
@@ -26,7 +26,7 @@ async function config() {
     pub = stored.publicKey;
     priv = stored.privateKey;
   }
-  const subject = env("VAPID_SUBJECT") || "mailto:noreply@revisedesk.vercel.app";
+  const subject = env("VAPID_SUBJECT") || "mailto:neo@revisedesk.vercel.app";
   webpush.setVapidDetails(subject, pub, priv);
   cached = { publicKey: pub, privateKey: priv, subject };
   return cached;
@@ -98,15 +98,17 @@ async function deliver(user, payload) {
 async function notifyUsers(users, payload) {
   const list = [...new Set((users || []).filter(x => typeof x === "string" && x))];
   if (!list.length) return 0;
-  let at = 0, total = 0;
+  let at = 0;
   const worker = async () => {
+    let delivered = 0;
     while (at < list.length) {
       const who = list[at++];
-      try { total += await deliver(who, payload); } catch (e) {}
+      try { delivered += await deliver(who, payload); } catch (e) {}
     }
+    return delivered;
   };
-  await Promise.all(Array.from({ length: Math.min(6, list.length) }, worker));
-  return total;
+  const counts = await Promise.all(Array.from({ length: Math.min(6, list.length) }, worker));
+  return counts.reduce((sum, n) => sum + n, 0);
 }
 
 module.exports = { config, publicKey, subscribe, unsubscribe, notifyUsers, cleanSubscription };

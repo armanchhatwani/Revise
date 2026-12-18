@@ -1,5 +1,5 @@
 "use strict";
-/* Copy Padhai Desk chat data from Upstash Redis to Firebase Firestore.
+/* Copy Neo chat data from Upstash Redis to Firebase Firestore.
  *
  * Usage:
  *   FIREBASE_SERVICE_ACCOUNT='{"..."}' \

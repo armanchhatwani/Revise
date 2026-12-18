@@ -1,10 +1,11 @@
 "use strict";
-/* Padhai Desk chat: direct messages and group chats.
+/* Neo chat: direct messages and group chats.
    Storage lives in api/store.js (Firebase Firestore, with an Upstash Redis
    fallback until Firebase credentials are added).
    Environment variables:
      FIREBASE_SERVICE_ACCOUNT, or FIREBASE_PROJECT_ID + FIREBASE_CLIENT_EMAIL + FIREBASE_PRIVATE_KEY
-     CHAT_SECRET   a long random string, used to sign login tokens
+     CHAT_SECRET        a long random string, used to sign login tokens
+     GOOGLE_CLIENT_ID   optional OAuth web client ID for "Continue with Google"
    The browser polls this function every few seconds; no websocket server is needed. */
 const crypto = require("crypto");
 const { promisify } = require("util");
@@ -12,8 +13,10 @@ const scrypt = promisify(crypto.scrypt);
 const STORE = require("./store.js");
 const PUSH = require("./push.js");
 
+const env = k => String(process.env[k] || "").trim();
 const secret = () => process.env.CHAT_SECRET || "";
 const configured = () => STORE.configured() && secret().length >= 16;
+const googleClientId = () => env("GOOGLE_CLIENT_ID");
 
 /* ---------- tokens and passwords ---------- */
 const hmac = p => crypto.createHmac("sha256", secret()).update(p).digest();
@@ -32,8 +35,61 @@ function verify(t) {
 async function hashPw(pw, salt) { return (await scrypt(pw, salt, 32)).toString("hex"); }
 const limit = (key, max, secs) => STORE.limit(key, max, secs);
 
+/* ---------- Google ID tokens ---------- */
+/* Verify Google Identity Services ID tokens without an extra dependency.
+   Google publishes its signing keys as JWKs; cache them for an hour. */
+const GOOGLE_CERTS_URL = "https://www.googleapis.com/oauth2/v3/certs";
+let googleCerts = { at: 0, keys: new Map() };
+const b64json = part => JSON.parse(Buffer.from(String(part), "base64url").toString("utf8"));
+async function googleKey(kid) {
+  const fresh = Date.now() - googleCerts.at < 3600 * 1000;
+  if (fresh && googleCerts.keys.has(kid)) return googleCerts.keys.get(kid);
+  const r = await fetch(GOOGLE_CERTS_URL, { headers: { "Cache-Control": "no-cache" } });
+  if (!r.ok) throw new Error("google_certs_" + r.status);
+  const j = await r.json();
+  const keys = new Map();
+  for (const k of (j && j.keys) || []) {
+    if (k && k.kid && k.n && k.e && k.kty === "RSA") keys.set(k.kid, { kty: "RSA", n: k.n, e: k.e });
+  }
+  googleCerts = { at: Date.now(), keys };
+  const key = keys.get(kid);
+  if (!key) throw new Error("google_key_missing");
+  return key;
+}
+async function verifyGoogleToken(credential) {
+  const clientId = googleClientId();
+  if (!clientId) throw { code: "google_not_configured" };
+  if (typeof credential !== "string" || credential.length < 100 || credential.length > 12000) throw { code: "google_failed" };
+  const parts = credential.split(".");
+  if (parts.length !== 3) throw { code: "google_failed" };
+  let header, payload;
+  try { header = b64json(parts[0]); payload = b64json(parts[1]); } catch (e) { throw { code: "google_failed" }; }
+  if (!header || header.alg !== "RS256" || !header.kid || !payload) throw { code: "google_failed" };
+  let key;
+  try { key = await googleKey(header.kid); } catch (e) { throw { code: "google_failed" }; }
+  let valid = false;
+  try {
+    valid = crypto.verify("RSA-SHA256", Buffer.from(parts[0] + "." + parts[1]),
+      crypto.createPublicKey({ key, format: "jwk" }), Buffer.from(parts[2], "base64url"));
+  } catch (e) { valid = false; }
+  if (!valid) throw { code: "google_failed" };
+  const now = Date.now();
+  if (!payload.sub || typeof payload.sub !== "string") throw { code: "google_failed" };
+  const aud = Array.isArray(payload.aud) ? payload.aud.map(String) : [String(payload.aud)];
+  if (!aud.includes(clientId)) throw { code: "google_failed" };
+  if (payload.iss !== "accounts.google.com" && payload.iss !== "https://accounts.google.com") throw { code: "google_failed" };
+  const exp = Number(payload.exp), iat = Number(payload.iat);
+  if (!Number.isFinite(exp) || exp * 1000 <= now - 30000) throw { code: "google_failed" };
+  if (!Number.isFinite(iat) || iat * 1000 > now + 300000) throw { code: "google_failed" };
+  if (payload.email_verified === false || payload.email_verified === "false") throw { code: "google_failed" };
+  return payload;
+}
+const googleName = sub => "g_" + crypto.createHash("sha256").update("google:" + sub).digest("hex").slice(0, 17);
+const guestName = () => "guest_" + crypto.randomBytes(4).toString("hex");
+
 /* ---------- helpers ---------- */
 const NAME = /^[a-z0-9_]{3,20}$/;
+const PUBLIC_ACTIONS = new Set(["register", "login", "google", "guest"]);
 const clip = (s, n) => String(s == null ? "" : s).replace(/\s+/g, " ").trim().slice(0, n);
 const fail = (res, code, error) => res.status(code).json({ error });
 const rid = () => crypto.randomBytes(5).toString("hex");
@@ -83,7 +139,9 @@ function cleanText(v) {
 }
 
 /* ---------- actions ---------- */
-const A = {};
+/* Null-prototype map so names such as "toString" or "__proto__" are not
+   mistaken for API actions. */
+const A = Object.create(null);
 
 A.register = async (b, me, res, ip) => {
   const name = clip(b.name, 20).toLowerCase(), pw = String(b.password || "");
@@ -101,10 +159,48 @@ A.login = async (b, me, res, ip) => {
   if (!NAME.test(name) || !pw) return fail(res, 400, "bad_login");
   if (await limit("rl:login:" + name, 10, 600) || await limit("rl:loginip:" + ip, 40, 600)) return fail(res, 429, "rate_limited");
   const u = await STORE.getUser(name);
-  if (!u) return fail(res, 401, "bad_login");
+  if (!u || u.guest || !u.salt || !u.hash) return fail(res, 401, "bad_login");
   const a = Buffer.from(await hashPw(pw, u.salt)), c = Buffer.from(u.hash);
   if (a.length !== c.length || !crypto.timingSafeEqual(a, c)) return fail(res, 401, "bad_login");
   return res.status(200).json({ token: sign(name), name, profile: publicProfile(u) });
+};
+
+A.google = async (b, me, res, ip) => {
+  if (!googleClientId()) return fail(res, 503, "google_not_configured");
+  if (await limit("rl:google:" + ip, 20, 600)) return fail(res, 429, "rate_limited");
+  let payload;
+  try { payload = await verifyGoogleToken(b.credential); }
+  catch (e) { return fail(res, e && e.code === "google_not_configured" ? 503 : 401, e && e.code === "google_not_configured" ? "google_not_configured" : "google_failed"); }
+  const name = googleName(payload.sub);
+  const display = clip(payload.name, 40) || clip(String(payload.email || "").split("@")[0], 40) || "Google user";
+  const email = clip(payload.email, 120);
+  let u = await STORE.getUser(name);
+  if (u && u.googleSub !== payload.sub) return fail(res, 409, "google_conflict");
+  if (!u) {
+    const user = { name, display, bio: "", avatar: "", googleSub: payload.sub, googleEmail: email, ts: Date.now() };
+    if (!(await STORE.createUser(user))) {
+      u = await STORE.getUser(name);
+      if (!u || u.googleSub !== payload.sub) return fail(res, 409, "google_conflict");
+    } else {
+      return res.status(200).json({ token: sign(name), name, profile: publicProfile(user) });
+    }
+  }
+  if (u.display !== display || (email && u.googleEmail !== email)) {
+    u = Object.assign({}, u, { display, googleEmail: email || u.googleEmail || "", updatedAt: Date.now() });
+    await STORE.saveUser(u);
+    await STORE.syncPeer(name, publicProfile(u));
+  }
+  return res.status(200).json({ token: sign(name), name, profile: publicProfile(u) });
+};
+
+A.guest = async (b, me, res, ip) => {
+  if (await limit("rl:guest:" + ip, 8, 3600)) return fail(res, 429, "rate_limited");
+  for (let i = 0; i < 8; i++) {
+    const name = guestName();
+    const user = { name, display: "Guest " + name.slice(6, 10).toUpperCase(), bio: "", avatar: "", guest: true, ts: Date.now() };
+    if (await STORE.createUser(user)) return res.status(200).json({ token: sign(name), name, profile: publicProfile(user) });
+  }
+  return fail(res, 500, "try_again");
 };
 
 A.me = async (b, me, res) => {
@@ -336,7 +432,7 @@ A.pushTest = async (b, me, res) => {
   if (await limit("rl:pushtest:" + me, 5, 60)) return fail(res, 429, "rate_limited");
   const subs = await STORE.listPushSubs(me);
   const sent = await PUSH.notifyUsers([me], {
-    title: "Revise Desk server test",
+    title: "Neo server test",
     body: "Server push works on this device. Messages and calls will arrive like this.",
     tag: "server-test-" + Date.now(),
     ts: Date.now()
@@ -461,7 +557,7 @@ A.signal = async (b, me, res) => {
       const senderName = (publicProfile(sender) || { display: me }).display || me;
       await PUSH.notifyUsers([sig.to], {
         title: "Incoming " + media + " call",
-        body: senderName + " (@" + me + ") is calling you on Revise Desk.",
+        body: senderName + " (@" + me + ") is calling you on Neo.",
         tag: "call-" + callId,
         call: true,
         requireInteraction: true,
@@ -482,15 +578,21 @@ A.signals = async (b, me, res) => {
 /* ---------- entry ---------- */
 module.exports = async function handler(req, res) {
   res.setHeader("Cache-Control", "no-store");
-  if (req.method === "GET") return res.status(configured() ? 200 : 503).json({ ok: configured(), mode: STORE.mode() });
+  if (req.method === "GET") {
+    const id = googleClientId();
+    return res.status(configured() ? 200 : 503).json({
+      ok: configured(), mode: STORE.mode(), guest: true,
+      google: !!id, googleClientId: id
+    });
+  }
   if (req.method !== "POST") { res.setHeader("Allow", "GET, POST"); return fail(res, 405, "bad_request"); }
   if (!configured()) return fail(res, 503, "not_configured");
   let b = req.body;
   if (typeof b === "string") b = parse(b);
-  if (!b || typeof b !== "object" || !A[b.action] || b.action === "constructor") return fail(res, 400, "bad_request");
+  if (!b || typeof b !== "object" || typeof b.action !== "string" || !A[b.action]) return fail(res, 400, "bad_request");
   const ip = String(req.headers["x-forwarded-for"] || "").split(",")[0].trim() || "unknown";
   let me = null;
-  if (b.action !== "register" && b.action !== "login") {
+  if (!PUBLIC_ACTIONS.has(b.action)) {
     const h = String(req.headers.authorization || "");
     me = verify(h.startsWith("Bearer ") ? h.slice(7) : "");
     if (!me) return fail(res, 401, "signed_out");
