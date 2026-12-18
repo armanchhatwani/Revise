@@ -1,7 +1,7 @@
-/* Padhai Desk service worker: network first, falls back to cache so the app opens offline. Never touches /api. */
+/* Neo service worker: network first, falls back to cache so the app opens offline. Never touches /api. */
 /* Paths are relative so the same file works at a domain root (Render, Vercel)
-   and in a subfolder (GitHub Pages project sites such as /padhai-desk/). */
-const CACHE = "padhai-v23";
+   and in a subfolder (GitHub Pages project sites such as /neo-study-desk/). */
+const CACHE = "neo-v24";
 const SHELL = ["./", "./index.html", "./styles.css", "./app.js", "./bank.js", "./chat.js", "./facts1.js", "./facts2.js", "./facts3.js", "./tutor-kb.js", "./tutor-concepts.js", "./tutor-extra.js", "./tutor-math.js", "./tutor.js", "./manifest.webmanifest", "./icon.svg", "./alert.wav"];
 const SHELL_REQUESTS = SHELL.map(p => new Request(new URL(p, self.location).href, { cache: "reload" }));
 const OFFLINE = new URL("./index.html", self.location).href;
@@ -40,7 +40,7 @@ async function showPush(payload) {
     body: String(data.body || ""),
     icon: new URL("./icon-192.png", self.registration.scope).href,
     badge: new URL("./icon-192.png", self.registration.scope).href,
-    tag: String(data.tag || meta.tag || "revise-message"),
+    tag: String(data.tag || meta.tag || "neo-message"),
     renotify: true,
     data: meta,
     vibrate: data.call ? [600, 200, 600, 200, 600] : [180, 80, 180],
@@ -48,7 +48,16 @@ async function showPush(payload) {
     requireInteraction: !!data.call || !!data.requireInteraction,
     silent: false
   };
-  return self.registration.showNotification(String(data.title || "Revise Desk"), options);
+  try {
+    return await self.registration.showNotification(String(data.title || "Neo"), options);
+  } catch (err) {
+    /* Some older browsers reject unknown options such as vibrate. Retry with
+       the minimum needed so a closed-app message still surfaces. */
+    return self.registration.showNotification(String(data.title || "Neo"), {
+      body: options.body, icon: options.icon, badge: options.badge,
+      tag: options.tag, data: options.data, requireInteraction: options.requireInteraction
+    });
+  }
 }
 self.addEventListener("push", e => {
   let data = {};
@@ -60,7 +69,8 @@ self.addEventListener("push", e => {
        notification when a tab happens to be visible: a second tab, another
        account or a side-by-side window would silence the alert completely. */
     for (const client of windows) {
-      try { client.postMessage({ type: "revise-push", payload: data }); } catch (err) {}
+      try { client.postMessage({ type: "neo-push", payload: data });
+        try { client.postMessage({ type: "revise-push", payload: data }); } catch (err) {} } catch (err) {}
     }
     await showPush(data);
   })());
@@ -77,7 +87,8 @@ self.addEventListener("notificationclick", e => {
       try {
         if (client.url.startsWith(self.registration.scope)) {
           await client.focus();
-          try { client.postMessage({ type: "revise-open-room", room: data.room || "", call: !!data.call }); } catch (err) {}
+          try { client.postMessage({ type: "neo-open-room", room: data.room || "", call: !!data.call });
+          try { client.postMessage({ type: "revise-open-room", room: data.room || "", call: !!data.call }); } catch (err) {} } catch (err) {}
           return;
         }
       } catch (err) {}

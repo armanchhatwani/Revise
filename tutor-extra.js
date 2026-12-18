@@ -1,5 +1,5 @@
 "use strict";
-/* Padhai Desk extra question bank: thousands of generated practice questions
+/* Neo extra question bank: thousands of generated practice questions
    and facts. Everything is built in the browser, so the tutor still works
    without a server or API key. */
 (function () {

@@ -1,7 +1,7 @@
 {
-  "name": "Revise Desk",
-  "short_name": "Revise",
-  "description": "Focus timer, task planner, AI tutor and quizzes for students.",
+  "name": "Neo",
+  "short_name": "Neo",
+  "description": "Neo study desk: focus timer, planner, built-in tutor, quizzes and class chat.",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",

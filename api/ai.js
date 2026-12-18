@@ -1,5 +1,5 @@
 "use strict";
-/* Padhai Desk AI proxy (Vercel serverless function).
+/* Neo AI proxy (Vercel serverless function).
    The Gemini key lives only in the GEMINI_API_KEY environment variable.
    The browser can only ask for three fixed tasks (tutor, split, quiz); it cannot send free-form prompts. */
 
@@ -25,7 +25,7 @@ const LANGS = {
 };
 const clip = (s, n) => String(s == null ? "" : s).replace(/\s+/g, " ").trim().slice(0, n);
 const TUTOR = lang =>
-  "You are Revise, a patient tutor for Indian school and college students (CBSE, ICSE, state boards, JEE and NEET basics, college subjects). " +
+  "You are Neo, a patient tutor for Indian school and college students (CBSE, ICSE, state boards, JEE and NEET basics, college subjects). " +
   "Be accurate and short: explain in small steps, use one familiar everyday example, and end with one quick question to check understanding. " +
   "Write plain text only: no markdown symbols, no headings, no asterisks. Reply in " + lang + ".";
 
@@ -110,7 +110,7 @@ async function quiz(b, lang, res) {
 }
 
 /* ---------- web search fallback (works without Gemini) ---------- */
-const SEARCH_UA = "ReviseDesk/1.4 (student study tutor; +https://revisedesk.vercel.app)";
+const SEARCH_UA = "Neo/1.8 (student study tutor; +https://revisedesk.vercel.app)";
 const STOP = new Set(("a an the and or but if then than that this these those is are was were be been being am do does did " +
   "have has had of in on at to for from by with about into over after before under again further then once here there " +
   "all any both each few more most other some such no nor not only own same so too very can will just should now who " +
@@ -289,9 +289,30 @@ function bestAnswer(q, results) {
   }
   return { text: out.join(" "), title: pick.r.title, url: pick.r.url, result: pick.r };
 }
+function meaningfulQuery(q) {
+  const raw = String(q || "").trim().toLowerCase();
+  if (raw.length < 2) return false;
+  const words = raw.replace(/[^a-z0-9\u0900-\u097f]+/g, " ").split(/\s+/).filter(Boolean);
+  if (!words.length || words.every(w => /^(.)\1+$/.test(w))) return false;
+  if (!queryTokens(raw).length) return false;
+  const chars = raw.replace(/[^a-z0-9\u0900-\u097f]/g, "");
+  if (chars.length < 3) return false;
+  if (words.length === 1) {
+    const w = words[0];
+    if (w.length < 3) return false;
+    if (/^[a-z]+$/.test(w) && !/[aeiouy]/.test(w) && w.length <= 4) return false;
+    if (/^[a-z]+$/.test(w) && /[bcdfghjklmnpqrstvwxz]{5,}/.test(w)) return false;
+  }
+  if (/^(hi|hello|hey|namaste|thanks|thank you|ok|okay|yes|no|bye|goodbye)(\s|$)/.test(raw) && words.length <= 3) return false;
+  if (/\b(prev\w*|last|earlier)\b.*\b(message|messages|question|questions|answer|reply)\b/.test(raw) ||
+      /\b(message|messages|question|questions|answer|reply)\b.*\b(prev\w*|last|earlier)\b/.test(raw)) return false;
+  if (/\b(who are you|your name|what can you do|what are you)\b/.test(raw)) return false;
+  return true;
+}
 async function webSearch(b, lang, res) {
   const q = clip(b.q, 240);
   if (q.length < 2) return res.status(400).json({ error: "bad_request" });
+  if (!meaningfulQuery(q)) return res.status(400).json({ error: "bad_query" });
   const found = await Promise.allSettled([googleCse(q), wikiSearch(q), ddgInstant(q), duckSearch(q)]);
   const results = [];
   for (const r of found) if (r.status === "fulfilled") for (const x of r.value || []) addResult(results, x);

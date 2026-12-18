@@ -1,5 +1,5 @@
 "use strict";
-/* Revise Desk maths engine.
+/* Neo maths engine.
    A self-contained school-maths solver: exact fractions, a safe expression
    parser, polynomial and rational equations, linear systems, inequalities,
    algebra, calculus, counting, coordinate geometry, statistics, sequences

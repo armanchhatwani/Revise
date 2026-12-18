@@ -102,6 +102,7 @@ const RING = (() => {
     playing: () => running
   };
 })();
+window.NEO_RING = RING;
 window.REVISE_RING = RING;
 function setRingtone(id) {
   const ok = RINGTONES.some(r => r.id === id) ? id : "classic";
@@ -152,26 +153,34 @@ const NOTIFY = (() => {
   async function show(title, body, opts) {
     if (!supported() || Notification.permission !== "granted") return false;
     opts = opts || {};
+    const base = new URL("./", location.href).href;
     const options = {
-      body: String(body || ""), icon: "icon-192.png", badge: "icon-192.png",
+      body: String(body || ""), icon: base + "icon-192.png", badge: base + "icon-192.png",
       data: opts.data || {}, vibrate: opts.vibrate || [180, 80, 180],
       silent: false, requireInteraction: !!opts.requireInteraction
     };
     if (opts.tag) { options.tag = opts.tag; options.renotify = true; }
-    try {
-      if ("serviceWorker" in navigator) {
-        const reg = await navigator.serviceWorker.ready;
-        await reg.showNotification(title, options);
-        return true;
-      }
-    } catch (e) {}
-    try { new Notification(title, options); return true; } catch (e) { return false; }
+    if ("serviceWorker" in navigator) {
+      try {
+        const reg = await Promise.race([
+          navigator.serviceWorker.ready,
+          new Promise(resolve => setTimeout(() => resolve(null), 2500))
+        ]);
+        if (reg && reg.showNotification) {
+          await reg.showNotification(title, options);
+          return true;
+        }
+      } catch (e) {}
+    }
+    try { new Notification(title, options); return true; } catch (e) {
+      try { new Notification(title, { body: options.body, icon: options.icon }); return true; } catch (e2) { return false; }
+    }
   }
   const statusText = () => {
     if (!supported()) return "This browser does not support notifications. Timer and call sounds still play while the app is open.";
-    if (Notification.permission === "granted") return "Notifications are on. Message previews and call alerts can appear while the app is in the background or the screen is locked.";
+    if (Notification.permission === "granted") return "Notifications are on. Message and call alerts can arrive even when Neo is closed; focus timer alerts ring while Neo is open and catch up when you return.";
     if (Notification.permission === "denied") return "Notifications are blocked for this site. Allow them in your browser's site settings, then reload.";
-    return "Notifications are off. Tap Enable notifications so messages and calls can alert you in the background.";
+    return "Notifications are off. Tap Enable notifications so messages, calls and focus alerts can reach you.";
   };
   /* Create and unlock the audio context on the first interaction. Creating
      it only when the first message arrives is too late: mobile browsers block
@@ -180,6 +189,7 @@ const NOTIFY = (() => {
   document.addEventListener("keydown", () => { ensure(); });
   return { supported, permission, request, show, beep, statusText };
 })();
+window.NEO_NOTIFY = NOTIFY;
 window.REVISE_NOTIFY = NOTIFY;
 
 const dkey = t => { const d = new Date(t); return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0"); };
@@ -325,7 +335,7 @@ function renderTimer() {
   $("#finishBtn").hidden = !T.started; $("#resetBtn").hidden = !T.started;
   $("#subjectIn").disabled = T.started;
   $$("#durChips .chip").forEach(b => { b.disabled = T.started; b.setAttribute("aria-pressed", String(Number(b.dataset.m) * 60000 === T.dur)); });
-  document.title = T.running ? fmt(left) + " · Revise Desk" : "Revise Desk";
+  document.title = T.running ? fmt(left) + " · Neo" : "Neo";
 }
 function tick() { if (T.endAt - Date.now() <= 0) completeSession(); else renderTimer(); }
 function startPause() {
@@ -613,7 +623,7 @@ function renderChat() {
   const turns = activeChat().messages;
   if (!turns.length) {
     box.replaceChildren(
-      h("div", { class: "bubble bot" }, "Hi! I am Revise, your study tutor. Ask me any school question, or type a maths problem and I will solve it step by step."),
+      h("div", { class: "bubble bot" }, "Hi! I am Neo, your study tutor. Ask me any school question, or type a maths problem and I will solve it step by step."),
       h("div", { class: "bubble bot" }, "Try:\n• What is photosynthesis?\n• Solve 2x + 5 = 17\n• What is the capital of Australia?")
     );
     return;
@@ -658,10 +668,10 @@ function renderTutorStatus() {
     ? "AI answers in " + (S.lang === "Hindi" ? "Hindi" : S.lang === "Hinglish" ? "Hinglish" : "simple English") + ". If the AI cannot be reached, the built-in tutor answers and searches the web when it is unsure."
     : "Works without an API key, even offline. When the built-in bank is unsure, it searches the web automatically for an answer and sources.";
 }
-function localAnswer(q) {
+function localAnswer(q, history) {
   try {
     if (!window.TUTOR) throw new Error("missing");
-    const r = window.TUTOR.answer(q);
+    const r = window.TUTOR.answer(q, { history: history || [] });
     return { text: (r && r.text) || "I could not answer that yet. Try rephrasing it.", related: (r && r.related) || [], search: (r && r.search) || "" };
   } catch (e) {
     return { text: "Something went wrong while answering. Reload the page and try again.", related: [], search: "" };
@@ -673,8 +683,37 @@ async function searchWeb(q, signal) {
   if (!j || !j.data) throw { code: "invalid_json" };
   return j.data;
 }
+/* Tiny, repeated-letter or conversational follow-ups should stay with the
+   built-in tutor instead of being sent to a web search that may latch onto
+   an unrelated page (for example "uuu" matching an airport code). */
+function shouldWebSearch(q) {
+  const raw = String(q || "").trim().toLowerCase();
+  if (!raw) return false;
+  const words = raw.replace(/[^a-z0-9\u0900-\u097f]+/g, " ").split(/\s+/).filter(Boolean);
+  if (!words.length) return false;
+  if (words.every(w => /^(.)\1+$/.test(w))) return false;
+  const chars = raw.replace(/[^a-z0-9\u0900-\u097f]/g, "");
+  if (chars.length < 3) return false;
+  if (words.length === 1) {
+    const w = words[0];
+    if (w.length < 3) return false;
+    if (/^[a-z]+$/.test(w) && !/[aeiouy]/.test(w) && w.length <= 4) return false;
+    if (/^[a-z]+$/.test(w) && /[bcdfghjklmnpqrstvwxz]{5,}/.test(w)) return false;
+  }
+  if (/^(hi|hello|hey|namaste|thanks|thank you|ok|okay|yes|no|bye|goodbye)(\s|$)/.test(raw) && words.length <= 3) return false;
+  if (/\b(prev\w*|last|earlier)\b.*\b(message|messages|question|questions|answer|reply)\b/.test(raw) ||
+      /\b(message|messages|question|questions|answer|reply)\b.*\b(prev\w*|last|earlier)\b/.test(raw)) return false;
+  if (/\b(who are you|your name|what can you do|what are you)\b/.test(raw)) return false;
+  return true;
+}
 async function webFallback(q, bot, chat, reqId) {
   if (chat.messages.indexOf(bot) < 0) return;
+  if (!shouldWebSearch(q)) {
+    bot.pending = false; bot.webPending = false;
+    if (chat.id === activeChatId) renderChat();
+    if (reqId === tutorReqSeq) { const stop = $("#stopBtn"); if (stop) stop.hidden = true; saveTutorChats(); }
+    return;
+  }
   bot.webPending = true;
   if (chat.id === activeChatId) renderChat();
   const controller = new AbortController();
@@ -712,6 +751,12 @@ async function ask() {
   }
   tutorBusy = true; $("#askBtn").disabled = true; renderRelated([]);
   const seq = ++tutorReqSeq;
+  /* Keep earlier turns for local follow-up questions such as "what was my
+     previous message?". The current question is not part of the history. */
+  const before = chat.messages
+    .filter(m => !m.pending && m.content && m.content !== "Thinking…")
+    .slice(-24)
+    .map(m => ({ role: m.role, content: m.content }));
   chat.messages.push({ role: "user", content: q });
   chat.updatedAt = Date.now();
   inp.value = "";
@@ -743,7 +788,7 @@ async function ask() {
           return;
         }
         if (chat.messages.indexOf(bot) < 0) return;
-        const res = localAnswer(q);
+        const res = localAnswer(q, before);
         bot.pending = false;
         paint(res.text); bot.search = res.search;
         if (chat.id === activeChatId) renderRelated(res.related);
@@ -754,7 +799,7 @@ async function ask() {
     } else {
       await new Promise(r => setTimeout(r, 180));
       if (chat.messages.indexOf(bot) < 0) return;
-      const res = localAnswer(q);
+      const res = localAnswer(q, before);
       bot.pending = false;
       paint(res.text); bot.search = res.search;
       if (chat.id === activeChatId) renderRelated(res.related);
@@ -933,27 +978,34 @@ function init() {
     }
     NOTIFY.beep("message");
     let push = false;
-    if (window.REVISE_CHAT_PUSH) {
-      try { push = await window.REVISE_CHAT_PUSH(); } catch (e) { push = false; }
+    const chatPush = window.NEO_CHAT_PUSH || window.REVISE_CHAT_PUSH;
+    if (chatPush) {
+      try { push = await chatPush(); } catch (e) { push = false; }
     }
-    toast(push ? "Alerts on. Messages, calls and focus timers can now notify you." : "Timer and call alerts on. Sign in to chat to get message notifications.");
+    toast(push ? "Background alerts are on. Messages and calls can arrive even when Neo is closed." : "Local alerts are on. Sign in to Chat (or use guest mode) to get message alerts when Neo is closed. Focus timer alarms ring while Neo is open.");
   }
   $("#notifyBtn").addEventListener("click", enableNotifications);
   $("#notifyTest").addEventListener("click", async () => {
     if (NOTIFY.permission() !== "granted") { await enableNotifications(); return; }
     NOTIFY.beep("message");
-    const ok = await NOTIFY.show("Revise Desk test alert", "Messages, calls and focus timers will look like this. Check your phone's sound and notification settings.", { tag: "test-alert" });
+    const ok = await NOTIFY.show("Neo test alert", "Messages, calls and focus timers will look like this. Check your phone's sound and notification settings.", { tag: "test-alert" });
     if (!ok) { toast("Could not show a notification. Check browser permission."); return; }
     let push = null;
-    if (window.REVISE_CHAT_TEST_PUSH) {
-      try { push = await window.REVISE_CHAT_TEST_PUSH(); } catch (e) { push = null; }
+    const testPush = window.NEO_CHAT_TEST_PUSH || window.REVISE_CHAT_TEST_PUSH;
+    if (testPush) {
+      try { push = await testPush(); } catch (e) { push = null; }
     }
     if (push && push.ok) {
       if (push.sent > 0) toast("Test sent: server push reached " + push.sent + " device" + (push.sent === 1 ? "" : "s") + ".");
       else if (push.devices > 0) toast(push.resubscribed ? "The old subscription was replaced. Tap Test alert again." : "Local test shown, but the server could not reach this device. Tap Test alert again.");
       else toast("Local test shown. Open Chat and tap Enable message alerts for background alerts.");
     } else if (push && push.signedOut) {
-      toast("Local test shown. Sign in to Chat to test background push.");
+      toast("Local test shown. Sign in to Chat or continue as guest to test background push.");
+    } else if (push && !push.ok) {
+      toast("Local test shown. " + (push.error === "rate_limited" ? "Wait a minute and try again."
+        : push.error === "signed_out" ? "Sign in to Chat or use guest mode to test background push."
+        : push.error === "network" ? "Check your connection and try again."
+        : "Background push is not available on this site yet."));
     } else {
       toast("Test alert sent.");
     }
@@ -961,7 +1013,8 @@ function init() {
   $("#editProfileBtn").addEventListener("click", () => {
     location.hash = "chat";
     setTimeout(() => {
-      if (window.REVISE_CHAT_PROFILE) window.REVISE_CHAT_PROFILE();
+      const openProfile = window.NEO_CHAT_PROFILE || window.REVISE_CHAT_PROFILE;
+      if (openProfile) openProfile();
       else toast("Sign in to chat first.");
     }, 120);
   });
@@ -976,7 +1029,10 @@ function init() {
     tutorChats = [blankTutorChat()]; activeChatId = tutorChats[0].id; saveTutorChats();
     renderRelated([]); renderAll(); toast("All data erased.");
   });
-  document.addEventListener("visibilitychange", () => { if (!document.hidden && T.running) tick(); });
+  const wakeTimer = () => { if (T.running) tick(); };
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) wakeTimer(); });
+  window.addEventListener("focus", wakeTimer);
+  window.addEventListener("pageshow", wakeTimer);
   initBank();
   route(); renderAll(); renderAiState();
   $("#storeNote").textContent = "Your progress is saved in this browser, on this device.";

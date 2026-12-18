@@ -1,8 +1,8 @@
 {
-  "name": "padhai-desk",
-  "version": "1.7.0",
+  "name": "neo-study-desk",
+  "version": "1.8.0",
   "private": true,
-  "description": "Study desk: focus timer, planner, built-in tutor, quizzes, streaks and XP",
+  "description": "Neo study desk: focus timer, planner, built-in tutor, quizzes, streaks and XP",
   "main": "server.js",
   "scripts": {
     "start": "node server.js",
