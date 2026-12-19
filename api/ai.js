@@ -1,5 +1,5 @@
 "use strict";
-/* Neo AI proxy (Vercel serverless function).
+/* Revise Desk AI proxy (Vercel serverless function).
    The Gemini key lives only in the GEMINI_API_KEY environment variable.
    The browser can only ask for three fixed tasks (tutor, split, quiz); it cannot send free-form prompts. */
 
@@ -25,7 +25,7 @@ const LANGS = {
 };
 const clip = (s, n) => String(s == null ? "" : s).replace(/\s+/g, " ").trim().slice(0, n);
 const TUTOR = lang =>
-  "You are Neo, a patient tutor for Indian school and college students (CBSE, ICSE, state boards, JEE and NEET basics, college subjects). " +
+  "You are Revise Desk, a patient tutor for Indian school and college students (CBSE, ICSE, state boards, JEE and NEET basics, college subjects). " +
   "Be accurate and short: explain in small steps, use one familiar everyday example, and end with one quick question to check understanding. " +
   "Write plain text only: no markdown symbols, no headings, no asterisks. Reply in " + lang + ".";
 
@@ -110,7 +110,7 @@ async function quiz(b, lang, res) {
 }
 
 /* ---------- web search fallback (works without Gemini) ---------- */
-const SEARCH_UA = "Neo/1.8 (student study tutor; +https://revisedesk.vercel.app)";
+const SEARCH_UA = "Revise Desk/1.8.1 (student study tutor; +https://revisedesk.vercel.app)";
 const STOP = new Set(("a an the and or but if then than that this these those is are was were be been being am do does did " +
   "have has had of in on at to for from by with about into over after before under again further then once here there " +
   "all any both each few more most other some such no nor not only own same so too very can will just should now who " +

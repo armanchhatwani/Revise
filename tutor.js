@@ -1,5 +1,5 @@
 "use strict";
-/* Neo built-in tutor engine.
+/* Revise Desk built-in tutor engine.
    Works fully in the browser: a searchable study bank of 12,000+ answers,
    plus a step-by-step maths solver. No API key required. */
 (function () {
@@ -766,7 +766,7 @@
 
   /* ---------- conversation ---------- */
   function helpText() {
-    return "I am Neo, your built-in study tutor. I can:\n" +
+    return "I am Revise Desk, your built-in study tutor. I can:\n" +
       "• Solve maths with steps: 2x + 5 = 17, x^2 - 5x + 6 = 0, x + y = 5; 2x - y = 1, x^2 - 5x + 6 < 0\n" +
       "• Work with fractions, powers, roots, trigonometry, logs, LCM/HCF, percentages and word problems\n" +
       "• Factorise, expand, rearrange formulas, differentiate and integrate (polynomials, trig, exponential and log functions), and count combinations\n" +
@@ -914,20 +914,78 @@
       related: ["What is photosynthesis?", "What is the capital of Australia?", "Solve 2x + 5 = 17"]
     };
   }
+  /* Vague follow-ups such as "what does it tell?" or "what does that mean?"
+     refer to the previous turn. Detect only short pronoun questions so normal
+     school questions that happen to contain "it" are left to the bank. */
+  function isVagueFollowUp(q) {
+    const t = clean(q).toLowerCase().replace(/[’']/g, "").replace(/[?.!]+$/g, "").trim();
+    if (!t) return false;
+    const lead = "(?:(?:so|and|ok(?:ay)?|then|but)\\s+)?";
+    const pronoun = "(?:it|that|this|they|those|these)";
+    return new RegExp("^" + lead + "(?:" +
+      "what\\s+(?:does|do|did)\\s+" + pronoun + "(?:\\s+(?:mean|tell(?:\\s+(?:us|me|you))?|say|show|imply|suggest|indicate|prove))?(?:\\s+by\\s+" + pronoun + ")?" +
+      "|what\\s+(?:is|was)\\s+" + pronoun + "(?:\\s+about)?" +
+      "|(?:explain|describe|clarify|summari[sz]e)\\s+" + pronoun + "(?:\\s+again)?" +
+      "|tell\\s+me\\s+(?:more\\s+)?about\\s+" + pronoun +
+      "|why\\s+(?:does|did|is|was)\\s+" + pronoun + "\\s+so" +
+      ")$").test(t);
+  }
+  function isWeakReply(text) {
+    return /^(?:i could not find that|i am not sure about that exact|i could not answer|i.m not sure what|i could not solve)/i.test(clean(text));
+  }
+  function followUpAnswer(q, history) {
+    if (!isVagueFollowUp(q)) return null;
+    const hist = historyOf(history);
+    const users = hist.filter(m => m.role === "user");
+    const bots = hist.filter(m => m.role === "assistant");
+    let prev = users.length ? users[users.length - 1].content : "";
+    if (prev && norm(prev) === norm(q) && users.length > 1) prev = users[users.length - 2].content;
+    if (!prev) {
+      return {
+        text: "I need a little context for “" + clean(q).slice(0, 60) + "”. What formula, answer or topic are you referring to? Ask the full question and I will explain it.",
+        related: ["(a+b)square", "What is photosynthesis?"]
+      };
+    }
+    if (!isVagueFollowUp(prev)) {
+      const earlier = hist.slice(0, Math.max(0, hist.length - 1));
+      let resolved = null;
+      try { resolved = answer(prev, { history: earlier, _followDepth: 1 }); } catch (e) { resolved = null; }
+      if (resolved && resolved.text && !isWeakReply(resolved.text)) {
+        const shortQ = prev.length > 160 ? prev.slice(0, 160).trim() + "…" : prev;
+        return {
+          text: "You are asking about your previous question, “" + shortQ + "”:\n" + resolved.text,
+          related: resolved.related || []
+        };
+      }
+    }
+    if (bots.length) {
+      const last = bots[bots.length - 1].content;
+      if (last && !isWeakReply(last)) {
+        const body = last.length > 700 ? last.slice(0, 700).trim() + "…" : last;
+        return { text: "You are asking about my previous reply:\n“" + body + "”", related: [] };
+      }
+    }
+    return {
+      text: "I am not sure what “it” refers to. Please type the topic or formula again and I will explain it.",
+      related: []
+    };
+  }
   function conversation(q, qt, history) {
     const s = norm(q);
     if (!s) return null;
     const memory = recallAnswer(q, history);
     if (memory) return memory;
+    const follow = followUpAnswer(q, history);
+    if (follow) return follow;
     if (/^(hi|hello|hey|yo|namaste|good morning|good afternoon|good evening)\b/.test(s) || /\bhow are you\b/.test(s)) {
-      return { text: "Hello! I am Neo, your study tutor. Ask me a question, or try:\n• What is photosynthesis?\n• Solve 2x + 5 = 17\n• What is the capital of Australia?", related: ["What is photosynthesis?", "Solve 2x + 5 = 17", "What is the capital of Australia?"] };
+      return { text: "Hello! I am Revise Desk, your study tutor. Ask me a question, or try:\n• What is photosynthesis?\n• Solve 2x + 5 = 17\n• What is the capital of Australia?", related: ["What is photosynthesis?", "Solve 2x + 5 = 17", "What is the capital of Australia?"] };
     }
     if (/\b(thank you|thanks|thx)\b/.test(s)) return { text: "You are welcome. Keep going, one small step at a time.", related: [] };
     if (/^(ok|okay|k|alright|got it|fine|cool|nice|great|yes|no|yeah|nope)\b/.test(s)) {
       return { text: "Got it. Ask me another question whenever you are ready.", related: [] };
     }
     if (/^(bye|goodbye|see you)\b/.test(s)) return { text: "Goodbye. Come back whenever you want to revise.", related: [] };
-    if (/\b(who are you|your name|what are you)\b/.test(s)) return { text: "I am Neo, a built-in study tutor. I answer from a bank of school questions, remember this chat, and can solve maths step by step. The AI tutor gives longer answers when the site owner switches it on.", related: ["What can you do?", "What is photosynthesis?"] };
+    if (/\b(who are you|your name|what are you)\b/.test(s)) return { text: "I am Revise Desk, a built-in study tutor. I answer from a bank of school questions, remember this chat, and can solve maths step by step. The AI tutor gives longer answers when the site owner switches it on.", related: ["What can you do?", "What is photosynthesis?"] };
     if (/\bchief minister\b|\bcm of\b|\bwho is the cm\b/.test(s)) {
       if (/\brole|what does|work|powers?|functions?|duties|responsib/.test(s)) {
         return {

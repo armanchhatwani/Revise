@@ -1,5 +1,5 @@
 "use strict";
-/* Web Push for Neo chat alerts.
+/* Web Push for Revise Desk chat alerts.
    Subscriptions are stored per account in chat storage. VAPID keys are read
    from the environment, or generated once and kept in the server-only meta
    collection so notifications work without extra setup. */
@@ -26,7 +26,7 @@ async function config() {
     pub = stored.publicKey;
     priv = stored.privateKey;
   }
-  const subject = env("VAPID_SUBJECT") || "mailto:neo@revisedesk.vercel.app";
+  const subject = env("VAPID_SUBJECT") || "mailto:revisedesk@revisedesk.vercel.app";
   webpush.setVapidDetails(subject, pub, priv);
   cached = { publicKey: pub, privateKey: priv, subject };
   return cached;

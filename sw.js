@@ -1,7 +1,7 @@
-/* Neo service worker: network first, falls back to cache so the app opens offline. Never touches /api. */
+/* Revise Desk service worker: network first, falls back to cache so the app opens offline. Never touches /api. */
 /* Paths are relative so the same file works at a domain root (Render, Vercel)
-   and in a subfolder (GitHub Pages project sites such as /neo-study-desk/). */
-const CACHE = "neo-v24";
+   and in a subfolder (GitHub Pages project sites such as /revise-desk/). */
+const CACHE = "revise-v25";
 const SHELL = ["./", "./index.html", "./styles.css", "./app.js", "./bank.js", "./chat.js", "./facts1.js", "./facts2.js", "./facts3.js", "./tutor-kb.js", "./tutor-concepts.js", "./tutor-extra.js", "./tutor-math.js", "./tutor.js", "./manifest.webmanifest", "./icon.svg", "./alert.wav"];
 const SHELL_REQUESTS = SHELL.map(p => new Request(new URL(p, self.location).href, { cache: "reload" }));
 const OFFLINE = new URL("./index.html", self.location).href;
@@ -40,7 +40,7 @@ async function showPush(payload) {
     body: String(data.body || ""),
     icon: new URL("./icon-192.png", self.registration.scope).href,
     badge: new URL("./icon-192.png", self.registration.scope).href,
-    tag: String(data.tag || meta.tag || "neo-message"),
+    tag: String(data.tag || meta.tag || "revise-message"),
     renotify: true,
     data: meta,
     vibrate: data.call ? [600, 200, 600, 200, 600] : [180, 80, 180],
@@ -49,11 +49,11 @@ async function showPush(payload) {
     silent: false
   };
   try {
-    return await self.registration.showNotification(String(data.title || "Neo"), options);
+    return await self.registration.showNotification(String(data.title || "Revise Desk"), options);
   } catch (err) {
     /* Some older browsers reject unknown options such as vibrate. Retry with
        the minimum needed so a closed-app message still surfaces. */
-    return self.registration.showNotification(String(data.title || "Neo"), {
+    return self.registration.showNotification(String(data.title || "Revise Desk"), {
       body: options.body, icon: options.icon, badge: options.badge,
       tag: options.tag, data: options.data, requireInteraction: options.requireInteraction
     });

@@ -1,8 +1,8 @@
 {
-  "name": "neo-study-desk",
-  "version": "1.8.0",
+  "name": "revise-desk",
+  "version": "1.8.1",
   "private": true,
-  "description": "Neo study desk: focus timer, planner, built-in tutor, quizzes, streaks and XP",
+  "description": "Revise Desk study desk: focus timer, planner, built-in tutor, quizzes, streaks and XP",
   "main": "server.js",
   "scripts": {
     "start": "node server.js",

@@ -1,5 +1,5 @@
 "use strict";
-/* Neo chat: direct messages and group chats.
+/* Revise Desk chat: direct messages and group chats.
    Storage lives in api/store.js (Firebase Firestore, with an Upstash Redis
    fallback until Firebase credentials are added).
    Environment variables:
@@ -432,7 +432,7 @@ A.pushTest = async (b, me, res) => {
   if (await limit("rl:pushtest:" + me, 5, 60)) return fail(res, 429, "rate_limited");
   const subs = await STORE.listPushSubs(me);
   const sent = await PUSH.notifyUsers([me], {
-    title: "Neo server test",
+    title: "Revise Desk server test",
     body: "Server push works on this device. Messages and calls will arrive like this.",
     tag: "server-test-" + Date.now(),
     ts: Date.now()
@@ -557,7 +557,7 @@ A.signal = async (b, me, res) => {
       const senderName = (publicProfile(sender) || { display: me }).display || me;
       await PUSH.notifyUsers([sig.to], {
         title: "Incoming " + media + " call",
-        body: senderName + " (@" + me + ") is calling you on Neo.",
+        body: senderName + " (@" + me + ") is calling you on Revise Desk.",
         tag: "call-" + callId,
         call: true,
         requireInteraction: true,

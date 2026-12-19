@@ -1,5 +1,5 @@
 "use strict";
-/* Neo offline question bank.
+/* Revise Desk offline question bank.
    - Maths and Aptitude: generators that make a new problem with new numbers every time (effectively unlimited).
    - Other subjects: hand-written fact questions, added in the FACTS section below. */
 (function () {

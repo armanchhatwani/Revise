@@ -51,7 +51,7 @@ const MIME = {
 const PUBLIC = new Set([
   "index.html", "styles.css", "app.js", "bank.js", "chat.js",
   "facts1.js", "facts2.js", "facts3.js", "tutor-kb.js", "tutor-concepts.js",
-  "tutor-extra.js", "tutor.js", "sw.js", "manifest.webmanifest",
+  "tutor-extra.js", "tutor-math.js", "tutor.js", "sw.js", "manifest.webmanifest",
   "icon.svg", "icon-192.png", "icon-512.png", "apple-touch-icon.png", "alert.wav"
 ]);
 const SECURITY = {
@@ -137,5 +137,5 @@ const server = http.createServer(async (req, res) => {
   }
 });
 server.listen(PORT, () => {
-  console.log("Neo running on http://localhost:" + PORT);
+  console.log("Revise Desk running on http://localhost:" + PORT);
 });

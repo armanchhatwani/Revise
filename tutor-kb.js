@@ -1,5 +1,5 @@
 "use strict";
-/* Neo built-in tutor knowledge base.
+/* Revise Desk built-in tutor knowledge base.
    This file turns compact study data into answerable questions. It is deliberately
    plain JavaScript so the tutor works from a static host with no API key. */
 (function () {

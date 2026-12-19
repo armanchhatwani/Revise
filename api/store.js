@@ -1,5 +1,5 @@
 "use strict";
-/* Chat storage for Neo.
+/* Chat storage for Revise Desk.
 
    Primary backend: Cloud Firestore (firebase-admin). It keeps working while
    the app is unused, has no monthly command quota and survives restarts.

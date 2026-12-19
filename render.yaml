@@ -1,9 +1,9 @@
-# Render Blueprint for Neo.
+# Render Blueprint for Revise Desk.
 # Deploy: push this folder to GitHub, then in Render choose New > Blueprint
 # and pick the repository. Set the secret values in the Render dashboard when asked.
 services:
   - type: web
-    name: neo-study-desk
+    name: revise-desk
     runtime: node
     plan: free
     buildCommand: npm install

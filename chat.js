@@ -1,5 +1,5 @@
 "use strict";
-/* Neo chat: sign in, direct messages, group chats, media and calls.
+/* Revise Desk chat: sign in, direct messages, group chats, media and calls.
    Talks to /api/chat (messages and WebRTC signalling) and /api/upload (Vercel Blob). */
 (function () {
   const API = "/api/chat", UPLOAD = "/api/upload", TOKEN_KEY = "padhai-chat-v1", SEEN_KEY = "padhai-chat-seen-v1", PUSH_KEY = "padhai-push-key-v1";
@@ -207,7 +207,7 @@
   const isStandalone = () => {
     try { return navigator.standalone === true || matchMedia("(display-mode: standalone)").matches; } catch (e) { return false; }
   };
-  const iosPushHint = "On iPhone or iPad, first tap Share → Add to Home Screen, open Neo from the new icon, then enable alerts there.";
+  const iosPushHint = "On iPhone or iPad, first tap Share → Add to Home Screen, open Revise Desk from the new icon, then enable alerts there.";
   async function syncPush() {
     if (!C.token || !("Notification" in window) || Notification.permission !== "granted") { C.pushOn = false; return false; }
     const reg = await pushRegistration();
@@ -262,7 +262,7 @@
     try {
       const ok = await syncPush();
       if (ok) render();
-      toast(ok ? "Message and call alerts are on, even when Neo is closed." : (isIOS() && !isStandalone() ? iosPushHint : "Could not turn on background alerts for this browser."));
+      toast(ok ? "Message and call alerts are on, even when Revise Desk is closed." : (isIOS() && !isStandalone() ? iosPushHint : "Could not turn on background alerts for this browser."));
       return ok;
     } catch (e) { toast(ERR.bad_subscription); return false; }
   }
@@ -1164,7 +1164,7 @@
       h("section", { class: "chat-main", "aria-label": "Conversation" },
         h("div", { class: "main-top", id: "mainTop" }),
         !C.pushOn ? h("div", { class: "push-banner" },
-          h("span", {}, "🔔 Enable alerts so messages and calls reach you even when Neo is closed."),
+          h("span", {}, "🔔 Enable alerts so messages and calls reach you even when Revise Desk is closed."),
           h("button", { class: "btn sm", type: "button", onclick: () => enablePush() }, "Enable")) : null,
         h("div", { class: "msgs", id: "msgs", role: "log", "aria-live": "polite" }),
         h("form", { class: "chat-compose", id: "chatForm", onsubmit: e => { e.preventDefault(); send(); } },

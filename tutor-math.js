@@ -1,5 +1,5 @@
 "use strict";
-/* Neo maths engine.
+/* Revise Desk maths engine.
    A self-contained school-maths solver: exact fractions, a safe expression
    parser, polynomial and rational equations, linear systems, inequalities,
    algebra, calculus, counting, coordinate geometry, statistics, sequences
@@ -647,6 +647,160 @@
       return pTrim(out);
     } catch (e) { return null; }
   }
+  /* ---------- multivariate polynomials ---------- */
+  /* Terms are stored as a Map from a sorted "a^2*b" key to
+     { c: exact fraction, p: { variable: exponent } }. This lets expand
+     handle two or more variables, such as (a + b)^2, (a - b)^2 and
+     (x + y)(x - y), without disturbing the single-variable engine. */
+  function mvKey(p) {
+    return Object.keys(p).sort().map(v => v + (p[v] === 1 ? "" : "^" + p[v])).join("*");
+  }
+  function mvClean(map) {
+    for (const [k, t] of map) if (fIsZero(t.c)) map.delete(k);
+    return map;
+  }
+  function mvConst(f) {
+    const map = new Map();
+    if (!fIsZero(f)) map.set("", { c: f, p: {} });
+    return map;
+  }
+  function mvVar(v) {
+    const p = {}; p[v] = 1;
+    const map = new Map();
+    map.set(v, { c: F(1), p: p });
+    return map;
+  }
+  function mvAdd(a, b, subtract) {
+    const out = new Map();
+    for (const [k, t] of a) out.set(k, { c: t.c, p: t.p });
+    for (const [k, t] of b) {
+      const cur = out.get(k);
+      const c = cur ? (subtract ? fSub(cur.c, t.c) : fAdd(cur.c, t.c)) : (subtract ? fNeg(t.c) : t.c);
+      out.set(k, { c: c, p: cur ? cur.p : t.p });
+    }
+    return mvClean(out);
+  }
+  function mvMul(a, b) {
+    const out = new Map();
+    if (a.size * b.size > 512) throw new Error("too-many-terms");
+    for (const ta of a.values()) for (const tb of b.values()) {
+      const p = {};
+      for (const v in ta.p) p[v] = ta.p[v];
+      for (const v in tb.p) p[v] = (p[v] || 0) + tb.p[v];
+      const k = mvKey(p);
+      const c = fMul(ta.c, tb.c);
+      const cur = out.get(k);
+      if (cur) cur.c = fAdd(cur.c, c);
+      else out.set(k, { c: c, p: p });
+    }
+    return mvClean(out);
+  }
+  function mvPow(a, n) {
+    if (!isInt(n) || n < 0 || n > MAX_DEGREE) throw new Error("pow");
+    let out = mvConst(F(1)), base = a;
+    while (n) {
+      if (n & 1) out = mvMul(out, base);
+      n >>= 1;
+      if (n) base = mvMul(base, base);
+    }
+    return out;
+  }
+  function mvConstExponent(node) {
+    if (varsIn(node).size) return null;
+    try {
+      const ex = evalExact(node);
+      if (ex && ex.d === 1 && ex.n >= 0 && ex.n <= MAX_DEGREE) return ex.n;
+    } catch (e) {}
+    return null;
+  }
+  function multiPolyFromAst(ast) {
+    function P(n) {
+      switch (n.type) {
+        case "num": return mvConst(fracFromNumber(n.value));
+        case "var": return mvVar(n.name);
+        case "unary": {
+          const a = P(n.arg);
+          return a ? mvMul(mvConst(F(-1)), a) : null;
+        }
+        case "binary": {
+          const a = P(n.left);
+          if (!a) return null;
+          if (n.op === "^") {
+            const exp = mvConstExponent(n.right);
+            if (exp == null) return null;
+            return mvPow(a, exp);
+          }
+          const b = P(n.right);
+          if (!b) return null;
+          if (n.op === "+") return mvAdd(a, b, false);
+          if (n.op === "-") return mvAdd(a, b, true);
+          if (n.op === "*") return mvMul(a, b);
+          if (n.op === "/") {
+            if (b.size !== 1 || !b.has("")) return null;
+            const c = b.get("").c;
+            if (fIsZero(c)) return null;
+            const out = new Map();
+            for (const [k, t] of a) out.set(k, { c: fDiv(t.c, c), p: t.p });
+            return mvClean(out);
+          }
+          return null;
+        }
+        default: return null;
+      }
+    }
+    try {
+      const out = P(ast);
+      if (!out) return null;
+      for (const t of out.values()) {
+        let deg = 0;
+        for (const v in t.p) deg += t.p[v];
+        if (deg > MAX_DEGREE) return null;
+      }
+      return out;
+    } catch (e) { return null; }
+  }
+  function multiPolyText(map) {
+    const terms = Array.from(map.values()).map(t => ({ c: t.c, p: t.p, k: mvKey(t.p) }));
+    if (!terms.length) return "0";
+    terms.sort((a, b) => {
+      const vars = Array.from(new Set(Object.keys(a.p).concat(Object.keys(b.p)))).sort();
+      let da = 0, db = 0;
+      for (const v of vars) {
+        const ea = a.p[v] || 0, eb = b.p[v] || 0;
+        da += ea; db += eb;
+      }
+      if (da !== db) return db - da;
+      for (const v of vars) {
+        const ea = a.p[v] || 0, eb = b.p[v] || 0;
+        if (ea !== eb) return eb - ea;
+      }
+      return a.k < b.k ? -1 : a.k > b.k ? 1 : 0;
+    });
+    let out = "";
+    for (const t of terms) {
+      if (fIsZero(t.c)) continue;
+      const sign = t.c.n < 0 ? (out ? " - " : "-") : (out ? " + " : "");
+      const abs = fAbs(t.c);
+      const names = Object.keys(t.p).sort();
+      let coef;
+      if (!names.length) coef = fracText(abs);
+      else if (abs.d === 1) coef = abs.n === 1 ? "" : String(abs.n);
+      else coef = abs.n === 1 ? "(1/" + abs.d + ")" : "(" + abs.n + "/" + abs.d + ")";
+      let mono = "";
+      for (const v of names) mono += v + (t.p[v] === 1 ? "" : "^" + t.p[v]);
+      out += sign + coef + mono;
+    }
+    return out || "0";
+  }
+  function binomialSquareAst(ast) {
+    if (!ast || ast.type !== "binary" || ast.op !== "^") return null;
+    const exp = mvConstExponent(ast.right);
+    if (exp !== 2) return null;
+    const base = ast.left;
+    if (!base || base.type !== "binary" || (base.op !== "+" && base.op !== "-")) return null;
+    return base.op;
+  }
+
   function ratFromAst(ast, v) {
     function R(n) {
       switch (n.type) {
@@ -751,7 +905,7 @@
 
   /* ---------- equation helpers ---------- */
   function normalizeMath(s) {
-    return clean(s).toLowerCase()
+    let out = clean(s).toLowerCase()
       .replace(/[’']/g, "")
       .replace(/×/g, "*").replace(/÷/g, "/")
       .replace(/[−–—]/g, "-")
@@ -769,6 +923,17 @@
       .replace(/°/g, "")
       .replace(/\s+/g, " ")
       .trim();
+    /* Spoken square notation: "(a+b)square", "(a+b) whole square",
+       "(a-b) squared" and "x squared" all mean a power of 2. Check
+       parenthesised bases first so "a + b whole square" keeps the whole
+       sum inside the brackets. */
+    out = out.replace(/(\([^()]*\))\s*(?:whole\s+)?squared?\b(?!\s*root)/gi, "$1^2");
+    if (/\bwhole\s+square\s*$/.test(out)) {
+      const prefix = /^(what\s+is\s+|what's\s+|whats\s+|expand\s+|simplify\s+|calculate\s+|evaluate\s+)?([\s\S]+?)\s+whole\s+square\s*$/.exec(out);
+      if (prefix) out = (prefix[1] || "") + "(" + prefix[2] + ")^2";
+    }
+    out = out.replace(/\b([a-z])\s+squared\b(?!\s*root)/gi, "$1^2");
+    return out.replace(/\s+/g, " ").trim();
   }
   function splitRelation(s) {
     const m = /^(.*?)(<=|>=|=|<|>)(.*)$/.exec(s);
@@ -1489,6 +1654,21 @@
   function displayExpr(ast) {
     return astText(ast).replace(/\bpi\b/g, "π");
   }
+  function expansionResult(ast) {
+    let poly;
+    try { poly = multiPolyFromAst(ast); } catch (e) { poly = null; }
+    if (!poly) return null;
+    const out = multiPolyText(poly);
+    const sign = binomialSquareAst(ast);
+    if (sign) {
+      return {
+        text: "Use the identity (x " + sign + " y)^2 = x^2 " + sign + " 2xy + y^2.\n" +
+          "Answer: " + out + ".",
+        related: []
+      };
+    }
+    return { text: "Expanded: " + out + ".", related: [] };
+  }
   function tryExpression(s) {
     let t = s
       .replace(/^(?:what is|whats|what's|calculate|compute|evaluate|work out|how much is|the value of|find|answer|simplify|expand)\s+/i, "")
@@ -1506,6 +1686,10 @@
         if (poly && /[+\-*/^()]|sqrt|sin|cos|tan/.test(t)) {
           return { text: "Simplified: " + pText(poly, v) + ".", related: [] };
         }
+      }
+      if (/[+\-*/^]/.test(t)) {
+        const expanded = expansionResult(ast);
+        if (expanded) return expanded;
       }
       return null;
     }
@@ -1529,7 +1713,13 @@
     let ast;
     try { ast = parseExpression(body); } catch (e) { return null; }
     const vars = Array.from(varsIn(ast));
-    if (vars.length !== 1) return null;
+    if (vars.length !== 1) {
+      if (vars.length < 2 || /^factor/.test(verb)) return null;
+      const expanded = expansionResult(ast);
+      if (!expanded) return null;
+      if (/^simplify/.test(verb)) return { text: "Simplified: " + multiPolyText(multiPolyFromAst(ast)) + ".", related: [] };
+      return expanded;
+    }
     const v = vars[0];
     const poly = polyFromAst(ast, v);
     if (!poly) return null;
@@ -2410,7 +2600,7 @@
 
   /* ---------- solve ---------- */
   function solve(input) {
-    const raw = clean(input);
+    const raw = clean(input).replace(/[?!.]+$/g, "").trim();
     if (!raw) return null;
     const s = normalizeMath(raw);
     let r = tryEquation(s);
@@ -2444,7 +2634,7 @@
       solveSystem: solveSystem, solveInequality: solveInequality, solveOneEquation: solveOneEquation,
       linearForm: linearForm, normalizeMath: normalizeMath, splitRelation: splitRelation,
       solveForVariable: solveForVariable, tryExpression: tryExpression, tryEquation: tryEquation,
-      realRootsOfPoly: realRootsOfPoly
+      realRootsOfPoly: realRootsOfPoly, multiPolyFromAst: multiPolyFromAst, multiPolyText: multiPolyText
     }
   };
 })();

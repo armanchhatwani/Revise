@@ -178,7 +178,7 @@ const NOTIFY = (() => {
   }
   const statusText = () => {
     if (!supported()) return "This browser does not support notifications. Timer and call sounds still play while the app is open.";
-    if (Notification.permission === "granted") return "Notifications are on. Message and call alerts can arrive even when Neo is closed; focus timer alerts ring while Neo is open and catch up when you return.";
+    if (Notification.permission === "granted") return "Notifications are on. Message and call alerts can arrive even when Revise Desk is closed; focus timer alerts ring while Revise Desk is open and catch up when you return.";
     if (Notification.permission === "denied") return "Notifications are blocked for this site. Allow them in your browser's site settings, then reload.";
     return "Notifications are off. Tap Enable notifications so messages, calls and focus alerts can reach you.";
   };
@@ -335,7 +335,7 @@ function renderTimer() {
   $("#finishBtn").hidden = !T.started; $("#resetBtn").hidden = !T.started;
   $("#subjectIn").disabled = T.started;
   $$("#durChips .chip").forEach(b => { b.disabled = T.started; b.setAttribute("aria-pressed", String(Number(b.dataset.m) * 60000 === T.dur)); });
-  document.title = T.running ? fmt(left) + " · Neo" : "Neo";
+  document.title = T.running ? fmt(left) + " · Revise Desk" : "Revise Desk";
 }
 function tick() { if (T.endAt - Date.now() <= 0) completeSession(); else renderTimer(); }
 function startPause() {
@@ -623,7 +623,7 @@ function renderChat() {
   const turns = activeChat().messages;
   if (!turns.length) {
     box.replaceChildren(
-      h("div", { class: "bubble bot" }, "Hi! I am Neo, your study tutor. Ask me any school question, or type a maths problem and I will solve it step by step."),
+      h("div", { class: "bubble bot" }, "Hi! I am Revise Desk, your study tutor. Ask me any school question, or type a maths problem and I will solve it step by step."),
       h("div", { class: "bubble bot" }, "Try:\n• What is photosynthesis?\n• Solve 2x + 5 = 17\n• What is the capital of Australia?")
     );
     return;
@@ -704,6 +704,8 @@ function shouldWebSearch(q) {
   if (/\b(prev\w*|last|earlier)\b.*\b(message|messages|question|questions|answer|reply)\b/.test(raw) ||
       /\b(message|messages|question|questions|answer|reply)\b.*\b(prev\w*|last|earlier)\b/.test(raw)) return false;
   if (/\b(who are you|your name|what can you do|what are you)\b/.test(raw)) return false;
+  /* Short pronoun follow-ups are answered from the previous tutor turn. */
+  if (words.length <= 10 && /^(?:(?:so|and|ok(?:ay)?|then|but)\s+)?(?:what\s+(?:does|do|did)\s+(?:it|that|this|they|those|these)\b|what\s+(?:is|was)\s+(?:it|that|this)\b|(?:explain|describe|clarify|summari[sz]e)\s+(?:it|that|this)\b|tell\s+me\s+(?:more\s+)?about\s+(?:it|that|this)\b|why\s+(?:does|did|is|was)\s+(?:it|that|this)\s+so\b)/.test(raw)) return false;
   return true;
 }
 async function webFallback(q, bot, chat, reqId) {
@@ -982,13 +984,13 @@ function init() {
     if (chatPush) {
       try { push = await chatPush(); } catch (e) { push = false; }
     }
-    toast(push ? "Background alerts are on. Messages and calls can arrive even when Neo is closed." : "Local alerts are on. Sign in to Chat (or use guest mode) to get message alerts when Neo is closed. Focus timer alarms ring while Neo is open.");
+    toast(push ? "Background alerts are on. Messages and calls can arrive even when Revise Desk is closed." : "Local alerts are on. Sign in to Chat (or use guest mode) to get message alerts when Revise Desk is closed. Focus timer alarms ring while Revise Desk is open.");
   }
   $("#notifyBtn").addEventListener("click", enableNotifications);
   $("#notifyTest").addEventListener("click", async () => {
     if (NOTIFY.permission() !== "granted") { await enableNotifications(); return; }
     NOTIFY.beep("message");
-    const ok = await NOTIFY.show("Neo test alert", "Messages, calls and focus timers will look like this. Check your phone's sound and notification settings.", { tag: "test-alert" });
+    const ok = await NOTIFY.show("Revise Desk test alert", "Messages, calls and focus timers will look like this. Check your phone's sound and notification settings.", { tag: "test-alert" });
     if (!ok) { toast("Could not show a notification. Check browser permission."); return; }
     let push = null;
     const testPush = window.NEO_CHAT_TEST_PUSH || window.REVISE_CHAT_TEST_PUSH;
