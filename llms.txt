@@ -1,0 +1,36 @@
+# Revise Desk
+
+> Revise Desk is an online study desk for students, combining study planning, focus tools, quizzes, progress tracking, and an educational tutor.
+
+Website: https://revisedesk.vercel.app/
+Developer: Arman Chhatwani
+
+## Main Features
+
+- Focus timer for study sessions.
+- Task planner for organizing schoolwork.
+- Built-in educational tutor.
+- Practice quizzes and question banks.
+- Progress tracking, XP, and study streaks.
+- Optional student chat with profiles and calls.
+
+## Built-in Tutor
+
+The tutor includes a bank of more than 12,000 school questions and answers.
+It can explain educational concepts and solve many maths problems step by step.
+It can also search the web when it cannot confidently answer a question.
+
+## Platform
+
+Revise Desk is a browser-based study application.
+It is built with HTML, CSS, JavaScript, and a Node.js server for optional features.
+
+## Important Pages
+
+- Homepage: https://revisedesk.vercel.app/
+- Privacy Policy: https://revisedesk.vercel.app/privacy.html
+- Terms of Use: https://revisedesk.vercel.app/terms.html
+
+## Audience
+
+Students looking for tools to organize studying, practise questions, and improve learning.
