@@ -222,29 +222,37 @@
     try { return navigator.standalone === true || matchMedia("(display-mode: standalone)").matches; } catch (e) { return false; }
   };
   const iosPushHint = "On iPhone or iPad, first tap Share → Add to Home Screen, open Revise Desk from the new icon, then enable alerts there.";
-  async function syncPush() {
-    if (!C.token || !("Notification" in window) || Notification.permission !== "granted") { C.pushOn = false; return false; }
-    const reg = await pushRegistration();
-    if (!reg) { C.pushOn = false; return false; }
-    try {
-      const j = await api({ action: "pushKey" });
-      if (!j.key) { C.pushOn = false; return false; }
-      let sub = await reg.pushManager.getSubscription();
-      let savedKey = "";
-      try { savedKey = localStorage.getItem(PUSH_KEY) || ""; } catch (e) {}
-      /* If the server's VAPID key changed, the old subscription is useless and
-         the push service rejects it. Replace it so alerts keep working. */
-      if (sub && savedKey !== j.key) {
-        try { await sub.unsubscribe(); } catch (e) {}
-        sub = null;
-      }
-      if (!sub) sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64ToBytes(j.key) });
-      const raw = sub.toJSON();
-      await api({ action: "pushSub", sub: { endpoint: raw.endpoint, keys: raw.keys, expirationTime: raw.expirationTime || null } });
-      try { localStorage.setItem(PUSH_KEY, j.key); } catch (e) {}
-      C.pushOn = true;
-      return true;
-    } catch (e) { C.pushOn = false; return false; }
+  let pushSyncing = null;
+  function syncPush() {
+    /* Session restore, the Enable alerts button and subscription-change
+       messages can ask to sync at the same time. Share one in-flight run so
+       the browser cannot create two push subscriptions for one device. */
+    if (pushSyncing) return pushSyncing;
+    pushSyncing = (async () => {
+      if (!C.token || !("Notification" in window) || Notification.permission !== "granted") { C.pushOn = false; return false; }
+      const reg = await pushRegistration();
+      if (!reg) { C.pushOn = false; return false; }
+      try {
+        const j = await api({ action: "pushKey" });
+        if (!j.key) { C.pushOn = false; return false; }
+        let sub = await reg.pushManager.getSubscription();
+        let savedKey = "";
+        try { savedKey = localStorage.getItem(PUSH_KEY) || ""; } catch (e) {}
+        /* If the server's VAPID key changed, the old subscription is useless and
+           the push service rejects it. Replace it so alerts keep working. */
+        if (sub && savedKey !== j.key) {
+          try { await sub.unsubscribe(); } catch (e) {}
+          sub = null;
+        }
+        if (!sub) sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64ToBytes(j.key) });
+        const raw = sub.toJSON();
+        await api({ action: "pushSub", sub: { endpoint: raw.endpoint, keys: raw.keys, expirationTime: raw.expirationTime || null } });
+        try { localStorage.setItem(PUSH_KEY, j.key); } catch (e) {}
+        C.pushOn = true;
+        return true;
+      } catch (e) { C.pushOn = false; return false; }
+    })().finally(() => { pushSyncing = null; });
+    return pushSyncing;
   }
   async function stopPush() {
     const token = C.token; if (!token) return;
