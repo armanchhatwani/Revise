@@ -60,7 +60,11 @@ button, input, select, textarea { font: inherit; color: inherit; }
 /* View chrome */
 .view { display: block; }
 .view-head { display: flex; justify-content: space-between; align-items: flex-end; gap: 12px; margin-bottom: 16px; flex-wrap: wrap; }
-.view-head h1 { font-size: clamp(1.5rem, 4.5vw, 2rem); line-height: 1.15; }
+.view-head h1,
+.view-head h2 {
+  font-size: clamp(1.5rem, 4.5vw, 2rem);
+  line-height: 1.15;
+}
 .eyebrow { font-size: 12px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); margin-bottom: 2px; }
 .sync { font-size: 12px; color: var(--muted); }
 .grid2 { display: grid; gap: 16px; grid-template-columns: minmax(0, 1fr); align-items: start; }
@@ -367,7 +371,8 @@ label.lbl { display: block; font-size: 12px; font-weight: 600; color: var(--mute
 .attach-meta b { font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .rec-dot { color: var(--bad); animation: recpulse 1s infinite; }
 .chat-compose { position: relative; }
-.emoji-pop { position: absolute; left: 12px; right: 12px; bottom: calc(100% + 4px); z-index: 30; display: grid; grid-template-columns: repeat(8, minmax(0, 1fr)); gap: 2px; padding: 8px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); max-height: 184px; overflow-y: auto; box-shadow: 0 16px 40px rgba(0, 0, 0, 0.25); }
+.emoji-pop { position: absolute; left: 12px; right: 12px; bottom: calc(100% + 4px); z-index: 30; display: grid; grid-template-columns: repeat(8, minmax(0, 1fr)); gap: 2px; padding: 8px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface);
+max-height: 184px; overflow-y: auto; box-shadow: 0 16px 40px rgba(0, 0, 0, 0.25); }
 .emoji { border: 0; background: transparent; font-size: 20px; line-height: 1; padding: 7px 4px; border-radius: 8px; cursor: pointer; }
 .emoji:hover, .emoji:focus-visible { background: var(--soft); }
 
@@ -466,7 +471,7 @@ body.calling { overflow: hidden; }
   .call-card.video { padding: 0; }
   .profile-overlay { padding: 10px; }
   .profile-card { padding: 16px; }
-}
+}             
 /* ---------- About page ---------- */
 .about-page {
   width: min(100% - 32px, 900px);
@@ -585,6 +590,7 @@ body.calling { overflow: hidden; }
   font-weight: 600;
   text-underline-offset: 3px;
 }
+
 /* ---------- About page ---------- */
 .about-page {
   width: min(100% - 32px, 900px);
