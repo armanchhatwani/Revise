@@ -2,7 +2,7 @@
 /* Revise Desk chat: sign in, direct messages, group chats, media and calls.
    Talks to /api/chat (messages and WebRTC signalling) and /api/upload (Vercel Blob). */
 (function () {
-  const API = "/api/chat", UPLOAD = "/api/upload", TOKEN_KEY = "padhai-chat-v1", SEEN_KEY = "padhai-chat-seen-v1", PUSH_KEY = "padhai-push-key-v1";
+  const API = "/api/chat", UPLOAD = "/api/upload", TOKEN_KEY = "padhai-chat-v1", SEEN_KEY = "padhai-chat-seen-v1", PUSH_KEY = "padhai-push-key-v1", GUEST_KEY = "padhai-chat-guest-v1";
   const MAX_FILE = 3 * 1024 * 1024, MAX_VOICE_MS = 2 * 60 * 1000;
   const NAME_RE = /^[a-z0-9_]{3,20}$/;
   const KIND_LABEL = { image: "📷 Photo", video: "🎬 Video", audio: "🎤 Voice message", file: "📎 File" };
@@ -15,13 +15,13 @@
     search: "", edit: null, menu: 0, menuBelow: false, delConfirm: 0, ev: {},
     profileOpen: false, pending: null, avatarBusy: false, backend: "",
     groupOpen: false, groupInfo: null, groupDraft: null, groupBusy: false, groupAvatarBusy: false,
-    groupConfirm: "", groupNew: "", pushOn: false, pushBusy: false, pendingRoom: "", googleClientId: ""
+    groupConfirm: "", groupNew: "", pushOn: false, pushBusy: false, pendingRoom: "", googleClientId: "", guestCreds: null
   };
   let pollT = null, listT = null, sigT = null;
 
   const CALL = {
     pc: null, stream: null, remote: null, room: "", peer: "", peerAvatar: "", callId: "", media: "audio", role: "",
-    state: "idle", incoming: null, pendingIce: [], seen: new Set(), ringT: null, tickT: null, startedAt: 0,
+    state: "idle", incoming: null, pendingIce: [], seen: new Set(), ringT: null, tickT: null, pushT: null, startedAt: 0,
     muted: false, camOff: false
   };
 
@@ -48,13 +48,27 @@
     google_not_configured: "Google sign-in is not set up on this site yet. Use a username or continue as guest.",
     google_failed: "Google sign-in could not be verified. Please try again.",
     google_conflict: "That Google account could not be linked. Try again or continue as guest.",
+    not_guest: "Only guest accounts can use a guest password.",
     try_again: "That did not work. Please try again."
   };
   const say = e => toast(ERR[e && e.code] || "Something went wrong. Try again.");
 
   try { const t = JSON.parse(localStorage.getItem(TOKEN_KEY) || "null"); if (t && t.token) { C.token = t.token; C.name = t.name; } } catch (e) {}
-  C.profile = { name: C.name, display: C.name, bio: "", avatar: "" };
+  C.profile = { name: C.name, display: C.name, bio: "", avatar: "", guest: false };
   try { C.seen = JSON.parse(localStorage.getItem(SEEN_KEY) || "{}") || {}; } catch (e) {}
+  try {
+    const g = JSON.parse(localStorage.getItem(GUEST_KEY) || "null");
+    if (g && typeof g.name === "string" && typeof g.password === "string" && g.name && g.password) C.guestCreds = g;
+  } catch (e) {}
+  function saveGuestCreds(name, password) {
+    if (!name || !password) return;
+    C.guestCreds = { name: String(name), password: String(password) };
+    try { localStorage.setItem(GUEST_KEY, JSON.stringify(C.guestCreds)); } catch (e) {}
+  }
+  function clearGuestCreds() {
+    C.guestCreds = null;
+    try { localStorage.removeItem(GUEST_KEY); } catch (e) {}
+  }
   try {
     const params = new URLSearchParams(location.search);
     if (params.get("room")) C.pendingRoom = params.get("room");
@@ -82,7 +96,7 @@
   /* ---------- session ---------- */
   function setSession(j) {
     C.token = j.token; C.name = j.name;
-    C.profile = j.profile || { name: j.name, display: j.name, bio: "", avatar: "" };
+    C.profile = j.profile || { name: j.name, display: j.name, bio: "", avatar: "", guest: !!j.guest };
     try { localStorage.setItem(TOKEN_KEY, JSON.stringify({ token: j.token, name: j.name })); } catch (e) {}
     C.rooms = []; C.cur = null; C.msgs = new Map(); C.panel = ""; C.search = ""; C.edit = null; C.menu = 0; C.delConfirm = 0; C.ev = {}; C.profileOpen = false; C.pending = null;
     C.groupOpen = false; C.groupInfo = null; C.groupDraft = null; C.groupConfirm = ""; C.groupNew = ""; C.pushOn = false;
@@ -90,7 +104,7 @@
   }
   function signOut(expired) {
     stopPush().catch(() => {});
-    C.token = ""; C.name = ""; C.profile = { name: "", display: "", bio: "", avatar: "" }; C.rooms = []; C.cur = null; C.msgs = new Map(); C.panel = ""; C.search = ""; C.edit = null; C.menu = 0; C.delConfirm = 0; C.ev = {}; C.profileOpen = false; C.pending = null;
+    C.token = ""; C.name = ""; C.profile = { name: "", display: "", bio: "", avatar: "", guest: false }; C.rooms = []; C.cur = null; C.msgs = new Map(); C.panel = ""; C.search = ""; C.edit = null; C.menu = 0; C.delConfirm = 0; C.ev = {}; C.profileOpen = false; C.pending = null;
     C.groupOpen = false; C.groupInfo = null; C.groupDraft = null; C.groupConfirm = ""; C.groupNew = ""; C.pushOn = false;
     try { localStorage.removeItem(TOKEN_KEY); } catch (e) {}
     if (CALL.state !== "idle" || CALL.incoming) endCall({ notify: false, silent: true });
@@ -348,11 +362,42 @@
     if (authBusy || C.token) return;
     authBusy = true;
     try {
+      /* The guest button creates an account the first time, then signs back
+         in to that saved account instead of making a new one every visit. */
+      const saved = C.guestCreds;
+      if (saved) {
+        try {
+          const j = await api({ action: "login", name: saved.name, password: saved.password });
+          setSession(j);
+          toast("Signed in to your saved guest account.");
+          return;
+        } catch (er) {
+          if (er && er.code === "bad_login") { clearGuestCreds(); toast("Saved guest login no longer works. Creating a new guest account."); }
+          else { say(er); return; }
+        }
+      }
       const j = await api({ action: "guest" });
+      if (j.password) saveGuestCreds(j.name, j.password);
       setSession(j);
-      toast("You are in as a guest. Signing out or clearing site data ends this guest session for good.");
+      toast("Guest account created. Save your login from Your profile.");
+      setTimeout(() => { if (!C.profileOpen && C.token) openProfile(); }, 80);
     } catch (er) { say(er); }
     finally { authBusy = false; }
+  }
+  async function createGuestPassword() {
+    if (!C.token) return;
+    try {
+      const j = await api({ action: "guestPassword" });
+      if (j.password) {
+        saveGuestCreds(j.name || C.name, j.password);
+        toast("Guest password created. Keep it somewhere safe.");
+        render();
+      }
+    } catch (er) { say(er); }
+  }
+  async function copyGuestValue(value) {
+    try { await navigator.clipboard.writeText(String(value)); toast("Copied."); }
+    catch (e) { toast(String(value)); }
   }
   async function submitAuth(e) {
     e.preventDefault(); const f = e.target, btn = $("button[type=submit]", f); btn.disabled = true;
@@ -676,6 +721,22 @@
   function profileModal() {
     const p = C.pending || { display: "", bio: "", avatar: "" };
     const file = h("input", { type: "file", accept: "image/jpeg,image/png,image/webp,image/gif", style: "display:none", onchange: e => avatarPicked(e.target) });
+    const isGuest = !!C.profile.guest;
+    const creds = C.guestCreds && C.guestCreds.name === C.name ? C.guestCreds : null;
+    const credRow = (label, value) => h("div", { class: "guest-cred" },
+      h("span", { class: "small muted" }, label),
+      h("code", {}, value),
+      h("button", { class: "linkbtn", type: "button", onclick: () => copyGuestValue(value) }, "Copy"));
+    const guestBox = isGuest ? h("div", { class: "guest-access" },
+      h("h3", {}, "Guest login"),
+      h("p", { class: "small muted" }, "This guest account is saved on this browser. Keep the username and password below to sign back in after signing out or clearing site data."),
+      creds ? h("div", { class: "guest-creds" },
+        credRow("Username", creds.name),
+        credRow("Password", creds.password)) :
+        h("div", { class: "guest-creds" },
+          h("p", { class: "small muted" }, "No password is saved for this guest account yet."),
+          h("button", { class: "btn ghost sm", type: "button", onclick: createGuestPassword }, "Create a guest password")),
+      h("p", { class: "small muted" }, "Treat this password like any other account password. It can be used to sign in to this guest account.")) : null;
     return h("div", { class: "profile-overlay", role: "dialog", "aria-modal": "true", "aria-labelledby": "profileTitle",
       onclick: e => { if (e.target === e.currentTarget) closeProfile(); } },
       h("form", { class: "profile-card", onsubmit: saveProfile },
@@ -696,6 +757,7 @@
           h("label", { class: "lbl", for: "profileBio" }, "Bio"),
           h("textarea", { class: "in", id: "profileBio", name: "bio", rows: "3", maxlength: "160", placeholder: "Class 10 · loves maths and badminton", oninput: e => { p.bio = e.target.value; } }, p.bio || "")),
         h("p", { class: "small muted" }, "Your username @" + C.name + " stays the same. Friends find you by it."),
+        guestBox,
         h("div", { class: "profile-actions" },
           h("button", { class: "btn ghost", type: "button", onclick: closeProfile }, "Cancel"),
           h("button", { class: "btn", type: "submit" }, "Save profile"))));
@@ -901,6 +963,18 @@
     return api(Object.assign({ action: "signal", room, type, callId, media }, extra || {})).catch(() => {});
   }
   const sendSignal = (type, extra) => CALL.room && CALL.callId ? postSignal(CALL.room, CALL.callId, CALL.media, type, extra) : Promise.resolve();
+  function stopCallRingPush() {
+    clearInterval(CALL.pushT); CALL.pushT = null;
+  }
+  async function clearCallNotification(callId) {
+    if (!callId || !("serviceWorker" in navigator)) return;
+    try {
+      const reg = await pushRegistration();
+      if (!reg || !reg.getNotifications) return;
+      const list = await reg.getNotifications({ tag: "call-" + callId });
+      for (const n of list) { try { n.close(); } catch (e) {} }
+    } catch (e) {}
+  }
 
   function setupPeer(stream) {
     if (CALL.pc) { try { CALL.pc.close(); } catch (e) {} }
@@ -923,6 +997,7 @@
       if (CALL.pc !== pc) return;
       if (pc.connectionState === "connected") {
         clearTimeout(CALL.ringT); CALL.ringT = null;
+        stopCallRingPush();
         if (CALL.state !== "active") { CALL.state = "active"; CALL.startedAt = Date.now(); startCallTick(); renderCall(); }
       } else if (pc.connectionState === "failed" && CALL.state !== "idle") {
         endCall({ notify: false, silent: true }); toast("Call disconnected.");
@@ -952,10 +1027,19 @@
       const offer = await CALL.pc.createOffer();
       await CALL.pc.setLocalDescription(offer);
       await sendSignal("offer", { sdp: offer.sdp });
+      /* The first push goes out with the offer. Repeat it while the call is
+         still ringing so a closed-app device keeps alerting even though web
+         push cannot start its own custom ringtone in the background. */
+      stopCallRingPush();
+      CALL.pushT = setInterval(() => {
+        if (CALL.state !== "calling" || !CALL.room || !CALL.callId) { stopCallRingPush(); return; }
+        api({ action: "ring", room: CALL.room, callId: CALL.callId, media: CALL.media }).catch(() => {});
+      }, 4000);
       CALL.ringT = setTimeout(() => {
         if (CALL.state === "calling") { endCall({ notify: true, silent: true }); toast("No answer. Try again later."); }
       }, 45000);
     } catch (e) {
+      stopCallRingPush();
       if (CALL.state !== "idle") endCall({ notify: false, silent: true });
       toast(isVideo ? "Allow camera and microphone access to make a video call." : "Allow microphone access to make a voice call.");
     }
@@ -986,6 +1070,7 @@
       if (s.room !== CALL.room || s.callId !== CALL.callId) continue;
       if (s.type === "answer") {
         if (CALL.role === "caller" && CALL.pc && CALL.state === "calling") {
+          stopCallRingPush();
           CALL.pc.setRemoteDescription({ type: "answer", sdp: s.sdp }).then(flushIce).then(() => {
             if (CALL.state === "calling") { CALL.state = "active"; CALL.startedAt = Date.now(); clearTimeout(CALL.ringT); startCallTick(); renderCall(); }
           }).catch(() => {});
@@ -1003,6 +1088,7 @@
 
   async function acceptCall() {
     const inc = CALL.incoming; if (!inc) return;
+    clearCallNotification(inc.callId);
     try { const ring = window.NEO_RING || window.REVISE_RING; if (ring) ring.stop(); } catch (e) {}
     const isVideo = inc.media === "video";
     if (C.cur !== inc.room) openRoom(inc.room);
@@ -1024,6 +1110,7 @@
 
   function declineCall() {
     const room = CALL.room, callId = CALL.callId, media = CALL.media, had = !!CALL.incoming;
+    clearCallNotification(callId);
     endCall({ notify: false, silent: true });
     if (had && room && callId) postSignal(room, callId, media, "decline");
     toast("Call declined.");
@@ -1033,11 +1120,12 @@
     opts = opts || {};
     const was = CALL.state, room = CALL.room, callId = CALL.callId, media = CALL.media;
     const notify = opts.notify !== false && was !== "idle" && !!room && !!callId;
-    clearTimeout(CALL.ringT); clearInterval(CALL.tickT); CALL.ringT = null; CALL.tickT = null;
+    if (callId) clearCallNotification(callId);
+    clearTimeout(CALL.ringT); clearInterval(CALL.tickT); stopCallRingPush(); CALL.ringT = null; CALL.tickT = null;
     try { const ring = window.NEO_RING || window.REVISE_RING; if (ring) ring.stop(); } catch (e) {}
     if (CALL.stream) { try { CALL.stream.getTracks().forEach(t => t.stop()); } catch (e) {} }
     if (CALL.pc) { try { CALL.pc.close(); } catch (e) {} }
-    Object.assign(CALL, { pc: null, stream: null, remote: null, room: "", peer: "", peerAvatar: "", callId: "", media: "audio", role: "", state: "idle", incoming: null, pendingIce: [], startedAt: 0, muted: false, camOff: false });
+    Object.assign(CALL, { pc: null, stream: null, remote: null, room: "", peer: "", peerAvatar: "", callId: "", media: "audio", role: "", state: "idle", incoming: null, pendingIce: [], pushT: null, startedAt: 0, muted: false, camOff: false });
     renderCall();
     if (notify) postSignal(room, callId, media, "hangup");
     if (!opts.silent && was !== "idle") toast("Call ended.");
@@ -1127,13 +1215,18 @@
       const alt = h("div", { class: "auth-alt" },
         authDivider(),
         googleAuth(),
-        h("button", { class: "btn ghost guest-btn", type: "button", onclick: guestAuth }, "Continue as guest"),
-        h("p", { class: "small muted" }, "Guest mode lets you chat right away without a password. It works on this browser only: signing out or clearing site data means the guest account cannot be recovered."));
+        h("button", { class: "btn ghost guest-btn", type: "button", onclick: guestAuth }, C.guestCreds ? "Sign in as saved guest" : "Continue as guest"),
+        h("p", { class: "small muted" }, C.guestCreds
+          ? "Signs back in to the guest account saved on this browser. Manage its username and password from Your profile after signing in."
+          : "Creates a guest account with a saved username and password so you can chat right away and still sign back in later. No email needed."));
       root.replaceChildren(h("div", { class: "authbox" },
         h("h2", {}, "Chat with classmates"),
         h("p", { class: "muted", style: "margin:4px 0 14px" }, "Message one person or make a study group."),
         f, alt,
-        h("p", { class: "small muted", style: "margin-top:12px" }, "Your username is what friends search for. Be kind, and never share your address, phone number or password in chat.")));
+        h("p", { class: "small muted", style: "margin-top:12px" }, "Your username is what friends search for. Be kind, and never share your address, phone number or password in chat."),
+        h("p", { class: "small muted" }, "By continuing you agree to the ",
+          h("a", { href: "privacy.html", target: "_blank", rel: "noopener" }, "Privacy policy"), " and ",
+          h("a", { href: "terms.html", target: "_blank", rel: "noopener" }, "Terms of use"), ".")));
       setTimeout(mountGoogleButton, 0);
       return;
     }
@@ -1323,7 +1416,7 @@
     const now = Date.now(), key = JSON.stringify(payload || {});
     if (key === lastPushKey && now - lastPushAt < 200) return;
     lastPushKey = key; lastPushAt = now;
-    if (!payload.call && document.hidden) pushBeep();
+    if (!payload.call && !payload.cancel && document.hidden) pushBeep();
     if (C.token) { refreshRooms(); if (view()) poll(); pollSignals(); }
   }
   function handleOpenRoom(room) {
@@ -1340,6 +1433,7 @@
     navigator.serviceWorker.addEventListener("message", e => {
       const data = e.data || {};
       if (data.type === "neo-push" || data.type === "revise-push") { handlePushMessage(data.payload || {}); return; }
+      if (data.type === "neo-push-resubscribe" || data.type === "revise-push-resubscribe") { syncPush().then(ok => { if (ok) render(); }).catch(() => {}); return; }
       if (data.type === "neo-open-room" || data.type === "revise-open-room") handleOpenRoom(data.room || "");
     });
   }

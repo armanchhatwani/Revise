@@ -415,6 +415,11 @@ body.calling { overflow: hidden; }
 .profile-photo { display: flex; align-items: center; flex-wrap: wrap; gap: 14px; padding: 4px 0; }
 .profile-photo .row { align-items: center; }
 .profile-card textarea.in { min-height: 82px; padding: 10px 12px; resize: vertical; }
+.guest-access { padding: 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--soft); }
+.guest-access h3 { margin: 0 0 6px; font-size: 1rem; }
+.guest-creds { display: grid; gap: 8px; margin: 10px 0; }
+.guest-cred { display: grid; grid-template-columns: 74px minmax(0, 1fr) auto; align-items: center; gap: 8px; }
+.guest-cred code { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 6px 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); font-family: "JetBrains Mono", ui-monospace, monospace; font-size: 0.82rem; }
 .profile-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 2px; }
 
 /* ---------- Group info and admins ---------- */
