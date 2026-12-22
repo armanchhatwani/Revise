@@ -703,3 +703,44 @@ body.calling { overflow: hidden; }
   font-weight: 600;
   text-underline-offset: 3px;
 }
+
+/* ---------- Privacy and About action buttons ---------- */
+.card-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin-top: 14px;
+}
+
+.button-link {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 40px;
+  padding: 9px 16px;
+  border: 1px solid transparent;
+  border-radius: 10px;
+  background: var(--accent, #355c4a);
+  color: var(--accent-ink, #ffffff) !important;
+  font-size: 13px;
+  font-weight: 600;
+  text-decoration: none !important;
+  transition: transform 0.18s ease, filter 0.18s ease;
+}
+
+.button-link:hover {
+  filter: brightness(1.08);
+  transform: translateY(-1px);
+}
+
+.button-link.secondary {
+  background: transparent;
+  border-color: var(--line, currentColor);
+  color: var(--ink, inherit) !important;
+}
+
+.button-link:focus-visible {
+  outline: 3px solid var(--accent, #355c4a);
+  outline-offset: 3px;
+}
