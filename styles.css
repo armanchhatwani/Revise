@@ -467,3 +467,121 @@ body.calling { overflow: hidden; }
   .profile-overlay { padding: 10px; }
   .profile-card { padding: 16px; }
 }
+/* ---------- About page ---------- */
+.about-page {
+  width: min(100% - 32px, 900px);
+  margin: 0 auto;
+  padding: 42px 0 56px;
+}
+
+.about-hero {
+  background: var(--board);
+  color: var(--chalk);
+  border-radius: 20px;
+  padding: clamp(24px, 5vw, 48px);
+  margin-bottom: 20px;
+}
+
+.about-hero .eyebrow {
+  color: var(--chalk-dim);
+  margin-bottom: 10px;
+}
+
+.about-hero h1 {
+  font-size: clamp(2rem, 6vw, 3.2rem);
+  line-height: 1.1;
+  margin-bottom: 14px;
+}
+
+.about-hero p {
+  color: var(--chalk-dim);
+  max-width: 650px;
+  font-size: 1.05rem;
+}
+
+.about-section {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  padding: clamp(18px, 4vw, 28px);
+  margin-top: 16px;
+}
+
+.about-section h2 {
+  font-size: 1.25rem;
+  margin-bottom: 12px;
+}
+
+.about-section p {
+  color: var(--muted);
+  margin-top: 8px;
+}
+
+.about-features {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 12px;
+  margin-top: 16px;
+}
+
+.about-feature {
+  background: var(--soft);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 16px;
+}
+
+.about-feature h3 {
+  font-size: 1rem;
+  margin-bottom: 6px;
+}
+
+.about-feature p {
+  font-size: 13px;
+  margin: 0;
+}
+
+.about-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 22px;
+}
+
+.about-actions a {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 42px;
+  padding: 0 16px;
+  border-radius: 10px;
+  background: var(--accent);
+  color: var(--accent-ink);
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.about-actions a.secondary {
+  background: transparent;
+  border: 1px solid var(--line);
+  color: var(--ink);
+}
+
+.about-actions a:hover {
+  filter: brightness(1.08);
+}
+
+.about-footer {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px;
+  margin-top: 22px;
+  font-size: 13px;
+}
+
+.about-footer a,
+.about-inline-link {
+  color: var(--accent);
+  font-weight: 600;
+  text-underline-offset: 3px;
+}
