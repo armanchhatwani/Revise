@@ -86,6 +86,9 @@ async function verifyGoogleToken(credential) {
 }
 const googleName = sub => "g_" + crypto.createHash("sha256").update("google:" + sub).digest("hex").slice(0, 17);
 const guestName = () => "guest_" + crypto.randomBytes(4).toString("hex");
+/* A guest account gets a normal password so it can be recovered after the
+   browser session ends. The password is returned only once, at creation. */
+const guestPassword = () => crypto.randomBytes(12).toString("base64url");
 
 /* ---------- helpers ---------- */
 const NAME = /^[a-z0-9_]{3,20}$/;
@@ -126,7 +129,8 @@ function publicProfile(u) {
     name: u.name,
     display: clip(u.display, 40) || u.name,
     bio: clip(u.bio, 160),
-    avatar: safeAvatar(u.avatar)
+    avatar: safeAvatar(u.avatar),
+    guest: !!u.guest
   };
 }
 
@@ -159,7 +163,10 @@ A.login = async (b, me, res, ip) => {
   if (!NAME.test(name) || !pw) return fail(res, 400, "bad_login");
   if (await limit("rl:login:" + name, 10, 600) || await limit("rl:loginip:" + ip, 40, 600)) return fail(res, 429, "rate_limited");
   const u = await STORE.getUser(name);
-  if (!u || u.guest || !u.salt || !u.hash) return fail(res, 401, "bad_login");
+  /* Guest accounts created by current versions carry a password too, so the
+     same login endpoint can recover them. Older guest accounts have no salt
+     or hash and still fail closed. */
+  if (!u || !u.salt || !u.hash) return fail(res, 401, "bad_login");
   const a = Buffer.from(await hashPw(pw, u.salt)), c = Buffer.from(u.hash);
   if (a.length !== c.length || !crypto.timingSafeEqual(a, c)) return fail(res, 401, "bad_login");
   return res.status(200).json({ token: sign(name), name, profile: publicProfile(u) });
@@ -195,12 +202,30 @@ A.google = async (b, me, res, ip) => {
 
 A.guest = async (b, me, res, ip) => {
   if (await limit("rl:guest:" + ip, 8, 3600)) return fail(res, 429, "rate_limited");
+  const password = guestPassword();
+  const salt = crypto.randomBytes(16).toString("hex");
+  const hash = await hashPw(password, salt);
   for (let i = 0; i < 8; i++) {
     const name = guestName();
-    const user = { name, display: "Guest " + name.slice(6, 10).toUpperCase(), bio: "", avatar: "", guest: true, ts: Date.now() };
-    if (await STORE.createUser(user)) return res.status(200).json({ token: sign(name), name, profile: publicProfile(user) });
+    const user = { name, display: "Guest " + name.slice(6, 10).toUpperCase(), bio: "", avatar: "", guest: true, salt, hash, ts: Date.now() };
+    if (await STORE.createUser(user)) {
+      return res.status(200).json({ token: sign(name), name, profile: publicProfile(user), guest: true, password });
+    }
   }
   return fail(res, 500, "try_again");
+};
+
+/* Give an existing guest account a password, or replace one that was lost.
+   The account name stays the same so chats and profile data are preserved. */
+A.guestPassword = async (b, me, res) => {
+  if (await limit("rl:guestpw:" + me, 5, 3600)) return fail(res, 429, "rate_limited");
+  const u = await STORE.getUser(me);
+  if (!u || !u.guest) return fail(res, 400, "not_guest");
+  const password = guestPassword();
+  const salt = crypto.randomBytes(16).toString("hex");
+  const next = Object.assign({}, u, { salt, hash: await hashPw(password, salt), updatedAt: Date.now() });
+  await STORE.saveUser(next);
+  return res.status(200).json({ ok: true, name: u.name, password, guest: true });
 };
 
 A.me = async (b, me, res) => {
@@ -523,6 +548,22 @@ A.poll = async (b, me, res) => {
 
 /* Call signalling. The browser stores short-lived WebRTC offers, answers and
    ICE candidates in the recipient's inbox; there is no websocket server. */
+async function callPush(to, room, callId, media, from) {
+  const sender = await STORE.getUser(from);
+  const senderName = (publicProfile(sender) || { display: from }).display || from;
+  return PUSH.notifyUsers([to], {
+    title: "Incoming " + media + " call",
+    body: senderName + " (@" + from + ") is calling you on Revise Desk.",
+    tag: "call-" + callId,
+    call: true,
+    ring: true,
+    requireInteraction: true,
+    room,
+    callId,
+    ts: Date.now()
+  });
+}
+
 A.signal = async (b, me, res) => {
   const room = String(b.room || "");
   if (!/^d_[a-z0-9_~]{3,60}$/.test(room)) return fail(res, 400, "bad_call");
@@ -552,22 +593,38 @@ A.signal = async (b, me, res) => {
   }
   await STORE.pushSignal(sig.to, sig);
   if (type === "offer") {
+    try { await callPush(sig.to, room, callId, media, me); } catch (e) {}
+  } else if (type === "decline" || type === "hangup") {
+    /* Close the ringing notification on the other device as soon as the call
+       ends, so a repeated call alert cannot keep sounding after it is over. */
     try {
-      const sender = await STORE.getUser(me);
-      const senderName = (publicProfile(sender) || { display: me }).display || me;
       await PUSH.notifyUsers([sig.to], {
-        title: "Incoming " + media + " call",
-        body: senderName + " (@" + me + ") is calling you on Revise Desk.",
+        cancel: true,
         tag: "call-" + callId,
-        call: true,
-        requireInteraction: true,
         room,
         callId,
-        ts: sig.ts
+        ts: Date.now()
       });
     } catch (e) {}
   }
   return res.status(200).json({ ok: true, id: sig.id });
+};
+
+/* Repeated call alert. The caller sends this every few seconds while the call
+   is still ringing. Each push replaces the same notification and re-alerts the
+   device, which is the closest a web app can get to a ringing phone when the
+   app itself is closed. */
+A.ring = async (b, me, res) => {
+  const room = String(b.room || "");
+  if (!/^d_[a-z0-9_~]{3,60}$/.test(room)) return fail(res, 400, "bad_call");
+  if (!(await isMember(room, me))) return fail(res, 403, "not_member");
+  const callId = clip(b.callId, 40);
+  if (!/^[a-z0-9]{6,40}$/i.test(callId)) return fail(res, 400, "bad_call");
+  if (await limit("rl:ring:" + me, 90, 60)) return fail(res, 429, "rate_limited");
+  const media = b.media === "video" ? "video" : "audio";
+  let sent = 0;
+  try { sent = await callPush(otherOf(room, me), room, callId, media, me); } catch (e) {}
+  return res.status(200).json({ ok: true, sent });
 };
 
 A.signals = async (b, me, res) => {

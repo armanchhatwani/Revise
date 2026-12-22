@@ -52,7 +52,8 @@ const PUBLIC = new Set([
   "index.html", "styles.css", "app.js", "bank.js", "chat.js",
   "facts1.js", "facts2.js", "facts3.js", "tutor-kb.js", "tutor-concepts.js",
   "tutor-extra.js", "tutor-math.js", "tutor.js", "sw.js", "manifest.webmanifest",
-  "icon.svg", "icon-192.png", "icon-512.png", "apple-touch-icon.png", "alert.wav"
+  "icon.svg", "icon-192.png", "icon-512.png", "apple-touch-icon.png", "alert.wav",
+  "privacy.html", "terms.html"
 ]);
 const SECURITY = {
   "X-Content-Type-Options": "nosniff",
