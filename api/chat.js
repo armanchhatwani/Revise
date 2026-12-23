@@ -20,18 +20,46 @@ const googleClientId = () => env("GOOGLE_CLIENT_ID");
 
 /* ---------- tokens and passwords ---------- */
 const hmac = p => crypto.createHmac("sha256", secret()).update(p).digest();
-function sign(name) {
-  const p = Buffer.from(JSON.stringify({ n: name, e: Date.now() + 30 * 864e5 })).toString("base64url");
+function sign(name, uid) {
+  const body = { n: name, e: Date.now() + 30 * 864e5 };
+  if (uid) body.i = uid;
+  const p = Buffer.from(JSON.stringify(body)).toString("base64url");
   return p + "." + hmac(p).toString("base64url");
 }
-function verify(t) {
+function decodeToken(t) {
   if (typeof t !== "string") return null;
   const [p, s] = t.split(".");
   if (!p || !s) return null;
   const want = hmac(p), got = Buffer.from(s, "base64url");
   if (got.length !== want.length || !crypto.timingSafeEqual(got, want)) return null;
-  try { const o = JSON.parse(Buffer.from(p, "base64url").toString()); return o.e > Date.now() ? o.n : null; } catch (e) { return null; }
+  try {
+    const o = JSON.parse(Buffer.from(p, "base64url").toString());
+    if (!(o.e > Date.now()) || typeof o.n !== "string" || !o.n) return null;
+    return { name: o.n, uid: typeof o.i === "string" ? o.i : "" };
+  } catch (e) { return null; }
 }
+function verify(t) {
+  const c = decodeToken(t);
+  return c ? c.name : null;
+}
+/* Tokens carry an immutable account id when issued. Usernames can now be
+   changed and reused, so name + account id must both match the current user.
+   Legacy tokens without an id keep working until that account is signed in
+   again or renamed, and are rejected once the name is reused. */
+async function authenticateToken(t) {
+  const claims = decodeToken(t);
+  if (!claims) return { error: "signed_out" };
+  const u = await STORE.getUser(claims.name);
+  if (!u) return { error: "signed_out" };
+  if (u.renaming) return { error: "try_again", status: 409 };
+  if (claims.uid) {
+    if (u.uid !== claims.uid) return { error: "signed_out" };
+  } else if (u.uid) {
+    return { error: "signed_out" };
+  }
+  return { user: u, name: u.name };
+}
+const newUid = () => crypto.randomBytes(12).toString("hex");
 async function hashPw(pw, salt) { return (await scrypt(pw, salt, 32)).toString("hex"); }
 const limit = (key, max, secs) => STORE.limit(key, max, secs);
 
@@ -153,9 +181,10 @@ A.register = async (b, me, res, ip) => {
   if (pw.length < 6 || pw.length > 100) return fail(res, 400, "bad_password");
   if (await limit("rl:reg:" + ip, 10, 3600)) return fail(res, 429, "rate_limited");
   const salt = crypto.randomBytes(16).toString("hex");
-  const user = { name, display: name, bio: "", avatar: "", salt, hash: await hashPw(pw, salt), ts: Date.now() };
+  const uid = newUid();
+  const user = { name, display: name, bio: "", avatar: "", uid, salt, hash: await hashPw(pw, salt), ts: Date.now() };
   if (!(await STORE.createUser(user))) return fail(res, 409, "name_taken");
-  return res.status(200).json({ token: sign(name), name, profile: publicProfile(user) });
+  return res.status(200).json({ token: sign(name, uid), name, profile: publicProfile(user) });
 };
 
 A.login = async (b, me, res, ip) => {
@@ -163,13 +192,19 @@ A.login = async (b, me, res, ip) => {
   if (!NAME.test(name) || !pw) return fail(res, 400, "bad_login");
   if (await limit("rl:login:" + name, 10, 600) || await limit("rl:loginip:" + ip, 40, 600)) return fail(res, 429, "rate_limited");
   const u = await STORE.getUser(name);
+  if (u && u.renaming) return fail(res, 409, "try_again");
   /* Guest accounts created by current versions carry a password too, so the
      same login endpoint can recover them. Older guest accounts have no salt
      or hash and still fail closed. */
   if (!u || !u.salt || !u.hash) return fail(res, 401, "bad_login");
   const a = Buffer.from(await hashPw(pw, u.salt)), c = Buffer.from(u.hash);
   if (a.length !== c.length || !crypto.timingSafeEqual(a, c)) return fail(res, 401, "bad_login");
-  return res.status(200).json({ token: sign(name), name, profile: publicProfile(u) });
+  let user = u;
+  if (!user.uid) {
+    user = Object.assign({}, user, { uid: newUid() });
+    await STORE.saveUser(user);
+  }
+  return res.status(200).json({ token: sign(name, user.uid), name, profile: publicProfile(user) });
 };
 
 A.google = async (b, me, res, ip) => {
@@ -178,26 +213,41 @@ A.google = async (b, me, res, ip) => {
   let payload;
   try { payload = await verifyGoogleToken(b.credential); }
   catch (e) { return fail(res, e && e.code === "google_not_configured" ? 503 : 401, e && e.code === "google_not_configured" ? "google_not_configured" : "google_failed"); }
-  const name = googleName(payload.sub);
   const display = clip(payload.name, 40) || clip(String(payload.email || "").split("@")[0], 40) || "Google user";
   const email = clip(payload.email, 120);
-  let u = await STORE.getUser(name);
+  const defaultName = googleName(payload.sub);
+  /* A Google account may have changed its username from the default g_… one,
+     so find it by Google identifier first. */
+  let u = await STORE.getUserByGoogleSub(payload.sub);
+  if (!u) u = await STORE.getUser(defaultName);
   if (u && u.googleSub !== payload.sub) return fail(res, 409, "google_conflict");
+  if (u && u.renaming) return fail(res, 409, "try_again");
   if (!u) {
-    const user = { name, display, bio: "", avatar: "", googleSub: payload.sub, googleEmail: email, ts: Date.now() };
+    const uid = newUid();
+    const user = { name: defaultName, display, bio: "", avatar: "", uid, googleSub: payload.sub, googleEmail: email, ts: Date.now() };
     if (!(await STORE.createUser(user))) {
-      u = await STORE.getUser(name);
+      u = await STORE.getUserByGoogleSub(payload.sub) || await STORE.getUser(defaultName);
       if (!u || u.googleSub !== payload.sub) return fail(res, 409, "google_conflict");
+      if (u.renaming) return fail(res, 409, "try_again");
     } else {
-      return res.status(200).json({ token: sign(name), name, profile: publicProfile(user) });
+      await STORE.setGoogleSub(payload.sub, defaultName);
+      return res.status(200).json({ token: sign(defaultName, uid), name: defaultName, profile: publicProfile(user) });
     }
   }
-  if (u.display !== display || (email && u.googleEmail !== email)) {
-    u = Object.assign({}, u, { display, googleEmail: email || u.googleEmail || "", updatedAt: Date.now() });
-    await STORE.saveUser(u);
-    await STORE.syncPeer(name, publicProfile(u));
+  const name = u.name;
+  await STORE.setGoogleSub(payload.sub, name);
+  let user = u;
+  let changed = false;
+  if (!user.uid) { user = Object.assign({}, user, { uid: newUid() }); changed = true; }
+  if (user.display !== display || (email && user.googleEmail !== email)) {
+    user = Object.assign({}, user, { display, googleEmail: email || user.googleEmail || "", updatedAt: Date.now() });
+    changed = true;
   }
-  return res.status(200).json({ token: sign(name), name, profile: publicProfile(u) });
+  if (changed) {
+    await STORE.saveUser(user);
+    await STORE.syncPeer(name, publicProfile(user));
+  }
+  return res.status(200).json({ token: sign(name, user.uid), name, profile: publicProfile(user) });
 };
 
 A.guest = async (b, me, res, ip) => {
@@ -206,10 +256,10 @@ A.guest = async (b, me, res, ip) => {
   const salt = crypto.randomBytes(16).toString("hex");
   const hash = await hashPw(password, salt);
   for (let i = 0; i < 8; i++) {
-    const name = guestName();
-    const user = { name, display: "Guest " + name.slice(6, 10).toUpperCase(), bio: "", avatar: "", guest: true, salt, hash, ts: Date.now() };
+    const name = guestName(), uid = newUid();
+    const user = { name, display: "Guest " + name.slice(6, 10).toUpperCase(), bio: "", avatar: "", guest: true, uid, salt, hash, ts: Date.now() };
     if (await STORE.createUser(user)) {
-      return res.status(200).json({ token: sign(name), name, profile: publicProfile(user), guest: true, password });
+      return res.status(200).json({ token: sign(name, uid), name, profile: publicProfile(user), guest: true, password });
     }
   }
   return fail(res, 500, "try_again");
@@ -246,10 +296,23 @@ A.saveProfile = async (b, me, res) => {
   if (await limit("rl:profile:" + me, 20, 3600)) return fail(res, 429, "rate_limited");
   const u = await STORE.getUser(me);
   if (!u) return fail(res, 404, "no_user");
+  if (u.renaming) return fail(res, 409, "try_again");
+  const wantName = b.username === undefined || b.username === null ? me : clip(b.username, 20).toLowerCase();
+  if (!NAME.test(wantName)) return fail(res, 400, "bad_name");
   const display = clip(b.display, 40);
   const bio = clip(b.bio, 160);
   const avatar = b.avatar == null || b.avatar === "" ? "" : safeAvatar(b.avatar);
   if (b.avatar && !avatar) return fail(res, 400, "bad_avatar");
+  if (wantName !== me) {
+    if (await limit("rl:rename:" + me, 6, 3600)) return fail(res, 429, "rate_limited");
+    const r = await STORE.renameUser(me, wantName, { display, bio, avatar, uid: u.uid || newUid() });
+    if (r && r.error) {
+      const code = r.error === "name_taken" ? 409 : r.error === "no_user" ? 404 : r.error === "try_again" ? 409 : 400;
+      return fail(res, code, r.error);
+    }
+    const profile = publicProfile(r.user);
+    return res.status(200).json({ profile, name: r.user.name, token: sign(r.user.name, r.user.uid), renamed: true });
+  }
   const next = Object.assign({}, u, { display, bio, avatar, updatedAt: Date.now() });
   await STORE.saveUser(next);
   const profile = publicProfile(next);
@@ -266,10 +329,11 @@ A.startDm = async (b, me, res) => {
   if (!NAME.test(to)) return fail(res, 400, "bad_name");
   const id = dmId(me, to);
   const known = await STORE.isMember(id, me);
-  if (!known && to !== me && !(await STORE.getUser(to))) return fail(res, 404, "no_user");
-  if (!known && (await STORE.roomCount(me)) >= MAX_ROOMS) return fail(res, 400, "too_many_rooms");
   const mine = await STORE.getUser(me);
   const theirs = to === me ? mine : await STORE.getUser(to);
+  if (!known && to !== me && !theirs) return fail(res, 404, "no_user");
+  if (theirs && theirs.renaming) return fail(res, 409, "try_again");
+  if (!known && (await STORE.roomCount(me)) >= MAX_ROOMS) return fail(res, 400, "too_many_rooms");
   await STORE.createDm(id, me, to, publicProfile(mine), publicProfile(theirs));
   return res.status(200).json({ id });
 };
@@ -651,8 +715,13 @@ module.exports = async function handler(req, res) {
   let me = null;
   if (!PUBLIC_ACTIONS.has(b.action)) {
     const h = String(req.headers.authorization || "");
-    me = verify(h.startsWith("Bearer ") ? h.slice(7) : "");
-    if (!me) return fail(res, 401, "signed_out");
+    try {
+      const auth = await authenticateToken(h.startsWith("Bearer ") ? h.slice(7) : "");
+      if (auth.error) return fail(res, auth.status || 401, auth.error);
+      me = auth.name;
+    } catch (e) {
+      return fail(res, 502, "upstream_error");
+    }
   }
   try { return await A[b.action](b, me, res, ip); }
   catch (e) { return fail(res, 502, "upstream_error"); }
@@ -660,6 +729,7 @@ module.exports = async function handler(req, res) {
 
 /* Reused by /api/upload for auth, limits and the storage mode. */
 module.exports.verify = verify;
+module.exports.authenticate = authenticateToken;
 module.exports.limit = limit;
 module.exports.configured = configured;
 module.exports.mode = STORE.mode;

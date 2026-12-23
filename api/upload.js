@@ -53,8 +53,14 @@ module.exports = async function handler(req, res) {
   if (!ready()) return fail(res, 503, "upload_not_configured");
 
   const auth = String(req.headers.authorization || "");
-  const me = CHAT.verify(auth.startsWith("Bearer ") ? auth.slice(7) : "");
-  if (!me) return fail(res, 401, "signed_out");
+  let me;
+  try {
+    const session = await CHAT.authenticate(auth.startsWith("Bearer ") ? auth.slice(7) : "");
+    if (session.error) return fail(res, session.status || 401, session.error);
+    me = session.name;
+  } catch (e) {
+    return fail(res, 502, "upstream_error");
+  }
 
   let b = req.body;
   if (typeof b === "string") b = parse(b);

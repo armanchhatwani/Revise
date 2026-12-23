@@ -19,11 +19,21 @@ const crypto = require("crypto");
 const MAX_MEMBERS = 50;
 const MAX_ROOMS = 60;
 const FILE_CHUNK = 500000;
+const RENAME_STALE_MS = 60 * 1000;
 const KIND_LABEL = { image: "📷 Photo", video: "🎬 Video", audio: "🎤 Voice message", file: "📎 File" };
 
 const env = k => String(process.env[k] || "").trim();
 const parse = s => { try { return JSON.parse(s); } catch (e) { return null; } };
 const otherOf = (id, me) => id.slice(2).split("~").find(x => x !== me) || me;
+const dmId = (a, b) => "d_" + [a, b].sort().join("~");
+const replaceName = (list, from, to) => [...new Set((list || []).map(x => x === from ? to : x))];
+const peerOf = u => ({
+  name: u.name,
+  display: String(u.display || "").replace(/\s+/g, " ").trim().slice(0, 40) || u.name,
+  bio: String(u.bio || "").replace(/\s+/g, " ").trim().slice(0, 160),
+  avatar: safeAvatar(u.avatar),
+  guest: !!u.guest
+});
 const FILE_URL = /^\/api\/file\?id=[a-f0-9]{32}$/;
 const safeAvatar = u => FILE_URL.test(String(u)) || /^https:\/\/[a-z0-9.-]+\.public\.blob\.vercel-storage\.com\/chat\//.test(String(u)) ? String(u) : "";
 function profileOf(u) {
@@ -100,25 +110,597 @@ const r1 = async (...c) => (await rx([c]))[0];
 const already = e => e && (e.code === 6 || e.code === "already-exists" || e.code === 409 || e.code === "ALREADY_EXISTS");
 
 /* ---------- users ---------- */
+const renameStale = u => !!(u && u.renaming && Date.now() - Number(u.renamingAt || 0) >= RENAME_STALE_MS);
+function renameNames(name, u) {
+  const oldName = typeof u.renamingFrom === "string" && u.renamingFrom ? u.renamingFrom : name;
+  const newName = typeof u.renamingTo === "string" && u.renamingTo ? u.renamingTo : name;
+  return oldName && newName && oldName !== newName ? [oldName, newName] : null;
+}
+
 async function getUser(name) {
   if (useFirebase()) {
-    const s = await db().doc("users/" + name).get();
-    return s.exists ? s.data() : null;
+    const ref = db().doc("users/" + name);
+    let s = await ref.get();
+    let u = s.exists ? s.data() : null;
+    if (renameStale(u)) {
+      const pair = renameNames(name, u);
+      if (pair) {
+        try { await recoverRenameFirebase(pair[0], pair[1]); } catch (e) {}
+        s = await ref.get();
+        u = s.exists ? s.data() : null;
+      }
+    }
+    return u;
   }
   return parse(await r1("GET", "user:" + name));
 }
 
 async function createUser(user) {
   if (useFirebase()) {
-    try { await db().doc("users/" + user.name).create(user); return true; }
-    catch (e) { if (already(e)) return false; throw e; }
+    const ref = db().doc("users/" + user.name);
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try { await ref.create(user); return true; }
+      catch (e) {
+        if (!already(e)) throw e;
+        if (attempt === 0) {
+          const s = await ref.get(), d = s.exists ? s.data() : null;
+          if (renameStale(d)) {
+            const pair = renameNames(user.name, d);
+            if (pair) {
+              try { await recoverRenameFirebase(pair[0], pair[1]); } catch (err) {}
+              continue;
+            }
+          }
+        }
+        return false;
+      }
+    }
+    return false;
   }
   return (await r1("SET", "user:" + user.name, JSON.stringify(user), "NX")) === "OK";
 }
 
 async function saveUser(user) {
-  if (useFirebase()) { await db().doc("users/" + user.name).set(user); return; }
+  /* Merge instead of replace so a concurrent rename lock (renaming flag)
+     written to the old user document is not wiped out by a profile save. */
+  if (useFirebase()) { await db().doc("users/" + user.name).set(user, { merge: true }); return; }
   await r1("SET", "user:" + user.name, JSON.stringify(user));
+}
+
+/* Find a Google-linked account even after its username was changed. Redis
+   fallback keeps an explicit sub -> username mapping; Firestore queries the
+   single indexed field on user documents. */
+async function getUserByGoogleSub(sub) {
+  if (typeof sub !== "string" || !sub) return null;
+  if (useFirebase()) {
+    const fetchOne = async () => {
+      const q = await db().collection("users").where("googleSub", "==", sub).limit(1).get();
+      return q.empty ? null : q.docs[0].data();
+    };
+    let u = await fetchOne();
+    if (renameStale(u)) {
+      const pair = renameNames(u.name || "", u);
+      if (pair) {
+        try { await recoverRenameFirebase(pair[0], pair[1]); } catch (e) {}
+        u = await fetchOne();
+      }
+    }
+    return u;
+  }
+  const name = await r1("GET", "google:" + sub);
+  return name ? await getUser(name) : null;
+}
+
+async function setGoogleSub(sub, name) {
+  if (typeof sub !== "string" || !sub || typeof name !== "string" || !name) return;
+  if (!useFirebase()) await r1("SET", "google:" + sub, name);
+}
+
+function batchQueue() {
+  let batch = db().batch(), count = 0;
+  const flush = async () => {
+    if (!count) return;
+    const b = batch; batch = db().batch(); count = 0;
+    await b.commit();
+  };
+  return {
+    add: async fn => { fn(batch); count++; if (count >= 400) await flush(); },
+    flush
+  };
+}
+
+async function deleteFirebaseRoom(id) {
+  await deleteFirebaseTree(db().doc("rooms/" + id));
+}
+
+async function deleteFirebaseTree(ref) {
+  const root = db();
+  if (typeof root.recursiveDelete === "function") {
+    try { await root.recursiveDelete(ref); return; } catch (e) {}
+  }
+  let cols = [];
+  try { cols = await ref.listCollections(); } catch (e) {}
+  for (const col of cols) {
+    const snap = await col.get();
+    for (const d of snap.docs) await deleteFirebaseTree(d.ref);
+  }
+  await ref.delete().catch(() => {});
+}
+
+/* A rename copies data to the new username before old copies are deleted.
+   If the process dies between those steps, both docs keep a renaming flag.
+   After a minute without progress, the next access either finishes deleting
+   old leftovers (when the new account was already finalised) or rolls the
+   partial migration back to the original account. Recovery is idempotent and
+   serialised through the old document, so a retry after another crash works. */
+async function recoverRenameFirebase(oldName, newName) {
+  if (typeof oldName !== "string" || typeof newName !== "string" || !oldName || !newName || oldName === newName) {
+    return { error: "bad_name" };
+  }
+  const root = db(), F = field();
+  const oldRef = root.doc("users/" + oldName), newRef = root.doc("users/" + newName);
+  let claim;
+  try {
+    claim = await root.runTransaction(async tx => {
+      const [o, n] = await Promise.all([tx.get(oldRef), tx.get(newRef)]);
+      if (!o.exists) return { error: "no_user" };
+      const od = o.data();
+      if (!od.renaming) return { error: "not_renaming" };
+      if (od.renamingTo && od.renamingTo !== newName) return { error: "mismatch" };
+      if (Date.now() - Number(od.renamingAt || 0) < RENAME_STALE_MS) return { error: "fresh" };
+      tx.update(oldRef, { renamingAt: Date.now(), recovering: true });
+      return { oldData: od, newData: n.exists ? n.data() : null };
+    });
+  } catch (e) {
+    throw e;
+  }
+  if (claim.error) return claim;
+  const newData = claim.newData;
+  const oldIndex = await root.collection("users/" + oldName + "/rooms").get();
+
+  if (newData && !newData.renaming) {
+    /* Rename finished (new account is live); remove old leftovers only. */
+    for (const d of oldIndex.docs) {
+      const id = d.id;
+      if (id[0] !== "d") continue;
+      try {
+        await deleteFirebaseRoom(id);
+        const other = otherOf(id, oldName);
+        if (other && other !== oldName) await root.doc("users/" + other + "/rooms/" + id).delete();
+      } catch (e) {}
+    }
+    try { await deleteFirebaseTree(root.doc("push/" + oldName)); } catch (e) {}
+    try { await deleteFirebaseTree(root.doc("signals/" + oldName)); } catch (e) {}
+    try { await deleteFirebaseTree(oldRef); } catch (e) {}
+    return { completed: true, user: newData };
+  }
+
+  /* Migration was interrupted before the new account became live: roll back. */
+  try { await deleteFirebaseTree(newRef); } catch (e) {}
+  try { await deleteFirebaseTree(root.doc("push/" + newName)); } catch (e) {}
+  try { await deleteFirebaseTree(root.doc("signals/" + newName)); } catch (e) {}
+
+  for (const d of oldIndex.docs) {
+    const id = d.id;
+    if (id[0] !== "d") continue;
+    const other = otherOf(id, oldName);
+    const newId = dmId(newName, other === oldName ? newName : other);
+    try { await deleteFirebaseRoom(newId); } catch (e) {}
+    if (!other || other === oldName || other === newName) continue;
+    try { await root.doc("users/" + other + "/rooms/" + newId).delete(); } catch (e) {}
+    try {
+      const sigs = await root.collection("signals/" + other + "/items").where("from", "==", newName).get();
+      for (const s of sigs.docs) {
+        const sd = Object.assign({}, s.data(), { from: oldName });
+        if (sd.room === newId) sd.room = id;
+        await s.ref.set(sd);
+      }
+    } catch (e) {}
+  }
+
+  for (const d of oldIndex.docs) {
+    const id = d.id;
+    if (id[0] !== "g") continue;
+    try {
+      const ref = root.doc("rooms/" + id), snap = await ref.get();
+      if (!snap.exists) continue;
+      const rd = snap.data(), upd = {};
+      if (Array.isArray(rd.members) && rd.members.includes(newName)) upd.members = replaceName(rd.members, newName, oldName);
+      if (rd.owner === newName) upd.owner = oldName;
+      if (Array.isArray(rd.admins) && rd.admins.includes(newName)) upd.admins = replaceName(rd.admins, newName, oldName);
+      if (rd.last && rd.last.u === newName) upd.last = Object.assign({}, rd.last, { u: oldName });
+      if (Object.keys(upd).length) await ref.update(upd);
+      const msgs = await ref.collection("messages").where("u", "==", newName).get();
+      for (const m of msgs.docs) await m.ref.update({ u: oldName });
+      const evs = await ref.collection("events").where("msg.u", "==", newName).get();
+      for (const ev of evs.docs) {
+        const ed = ev.data();
+        await ev.ref.set(Object.assign({}, ed, { msg: Object.assign({}, ed.msg, { u: oldName }) }));
+      }
+    } catch (e) {}
+  }
+
+  await oldRef.update({
+    renaming: F.delete(), renamingTo: F.delete(), renamingAt: F.delete(), recovering: F.delete()
+  });
+  return { rolledBack: true };
+}
+
+async function renameUserFirebase(oldName, newName, patch) {
+  const root = db(), F = field();
+  const oldRef = root.doc("users/" + oldName), newRef = root.doc("users/" + newName);
+  let claim;
+  try {
+    claim = await root.runTransaction(async tx => {
+      const [o, n] = await Promise.all([tx.get(oldRef), tx.get(newRef)]);
+      if (!o.exists) return { error: "no_user" };
+      if (n.exists) return { error: "name_taken" };
+      const oldData = o.data();
+      if (oldData.renaming) return { error: "try_again" };
+      const now = Date.now();
+      const next = Object.assign({}, oldData, patch || {}, { name: newName, updatedAt: now });
+      tx.create(newRef, Object.assign({}, next, { renaming: true, renamingFrom: oldName, renamingAt: now }));
+      tx.update(oldRef, { renaming: true, renamingTo: newName, renamingAt: now });
+      return { oldData, next };
+    });
+  } catch (e) {
+    if (already(e)) return { error: "name_taken" };
+    throw e;
+  }
+  if (claim.error) return claim;
+  const next = claim.next, nextProfile = peerOf(next);
+  const rollbackClaim = async () => {
+    try {
+      await oldRef.update({
+        renaming: F.delete(), renamingTo: F.delete(), renamingAt: F.delete(), recovering: F.delete()
+      });
+    } catch (e) {}
+    try { await deleteFirebaseRoomDoc(newRef); } catch (e) {}
+  };
+
+  const plans = [];
+  try {
+    const oldIndex = await root.collection("users/" + oldName + "/rooms").get();
+    for (const d of oldIndex.docs) {
+      const id = d.id;
+      if (id[0] !== "d" && id[0] !== "g") continue;
+      if (id[0] === "d") {
+        const other = otherOf(id, oldName);
+        const newId = dmId(newName, other === oldName ? newName : other);
+        const exists = await root.doc("rooms/" + newId).get();
+        if (exists.exists && newId !== id) { await rollbackClaim(); return { error: "name_taken" }; }
+        plans.push({ kind: "dm", id, newId, other, self: other === oldName, data: Object.assign({}, d.data() || {}) });
+      } else {
+        plans.push({ kind: "group", id, data: Object.assign({}, d.data() || {}) });
+      }
+    }
+  } catch (e) {
+    try { await rollbackClaim(); } catch (err) {}
+    throw e;
+  }
+
+  const q = batchQueue();
+  const oldDmIds = [], newDmIds = [], newOtherIndexRefs = [], oldOtherIndexRefs = [];
+  const newPushRefs = [], oldPushRefs = [], newSignalRefs = [], oldSignalRefs = [];
+  const otherSignalOriginals = [], groupIds = [];
+  const dmOthers = new Set();
+  const dmRoomMap = new Map(plans.filter(p => p.kind === "dm").map(p => [p.id, p.newId]));
+  let finalUser;
+  try {
+    for (const plan of plans) {
+      if (plan.kind === "group") {
+        const ref = root.doc("rooms/" + plan.id);
+        const snap = await ref.get();
+        if (snap.exists) {
+          const rd = snap.data(), upd = {};
+          if (Array.isArray(rd.members)) upd.members = replaceName(rd.members, oldName, newName);
+          if (rd.owner === oldName) upd.owner = newName;
+          if (Array.isArray(rd.admins)) upd.admins = replaceName(rd.admins, oldName, newName);
+          if (rd.last && rd.last.u === oldName) upd.last = Object.assign({}, rd.last, { u: newName });
+          if (Object.keys(upd).length) await q.add(b => b.update(ref, upd));
+          const [msgs, evs] = await Promise.all([
+            ref.collection("messages").where("u", "==", oldName).get(),
+            ref.collection("events").where("msg.u", "==", oldName).get()
+          ]);
+          for (const m of msgs.docs) await q.add(b => b.update(m.ref, { u: newName }));
+          for (const e of evs.docs) {
+            const ed = e.data();
+            const updated = Object.assign({}, ed, { msg: Object.assign({}, ed.msg, { u: newName }) });
+            await q.add(b => b.set(e.ref, updated));
+          }
+          groupIds.push(plan.id);
+        }
+        await q.add(b => b.set(root.doc("users/" + newName + "/rooms/" + plan.id), { id: plan.id, peer: null, ts: plan.data.ts || Date.now() }));
+      } else {
+        const oldRoomRef = root.doc("rooms/" + plan.id);
+        const roomSnap = await oldRoomRef.get();
+        if (roomSnap.exists) {
+          const rd = roomSnap.data();
+          const members = Array.isArray(rd.members) ? replaceName(rd.members, oldName, newName).sort() :
+            [newName].concat(plan.self ? [] : [plan.other]).sort();
+          const last = rd.last && rd.last.u === oldName ? Object.assign({}, rd.last, { u: newName }) : (rd.last || null);
+          await q.add(b => b.set(root.doc("rooms/" + plan.newId), Object.assign({}, rd, { id: plan.newId, members, last })));
+          const [msgs, evs] = await Promise.all([oldRoomRef.collection("messages").get(), oldRoomRef.collection("events").get()]);
+          for (const m of msgs.docs) {
+            const md = Object.assign({}, m.data());
+            if (md.u === oldName) md.u = newName;
+            await q.add(b => b.set(root.doc("rooms/" + plan.newId + "/messages/" + m.id), md));
+          }
+          for (const e of evs.docs) {
+            const ed = Object.assign({}, e.data());
+            if (ed.msg && ed.msg.u === oldName) ed.msg = Object.assign({}, ed.msg, { u: newName });
+            await q.add(b => b.set(root.doc("rooms/" + plan.newId + "/events/" + e.id), ed));
+          }
+          oldDmIds.push(plan.id); newDmIds.push(plan.newId);
+          const myPeer = plan.self ? nextProfile : (plan.data.peer || null);
+          await q.add(b => b.set(root.doc("users/" + newName + "/rooms/" + plan.newId), Object.assign({}, plan.data, { id: plan.newId, peer: myPeer })));
+          if (!plan.self) {
+            dmOthers.add(plan.other);
+            const otherOldRef = root.doc("users/" + plan.other + "/rooms/" + plan.id);
+            const otherSnap = await otherOldRef.get();
+            const otherNewRef = root.doc("users/" + plan.other + "/rooms/" + plan.newId);
+            const ts = otherSnap.exists && otherSnap.data().ts ? otherSnap.data().ts : Date.now();
+            await q.add(b => b.set(otherNewRef, { id: plan.newId, peer: nextProfile, ts }));
+            oldOtherIndexRefs.push(otherOldRef); newOtherIndexRefs.push(otherNewRef);
+          }
+        } else {
+          await q.add(b => b.set(root.doc("users/" + newName + "/rooms/" + plan.newId), Object.assign({}, plan.data, { id: plan.newId })));
+        }
+      }
+    }
+
+    const pushSnap = await root.collection("push/" + oldName + "/subs").get();
+    for (const p of pushSnap.docs) {
+      const newRef = root.doc("push/" + newName + "/subs/" + p.id);
+      await q.add(b => b.set(newRef, Object.assign({}, p.data())));
+      oldPushRefs.push(p.ref); newPushRefs.push(newRef);
+    }
+    const sigSnap = await root.collection("signals/" + oldName + "/items").get();
+    for (const s of sigSnap.docs) {
+      const sd = Object.assign({}, s.data());
+      if (sd.to === oldName) sd.to = newName;
+      if (sd.from === oldName) sd.from = newName;
+      if (sd.room && dmRoomMap.has(sd.room)) sd.room = dmRoomMap.get(sd.room);
+      const newRef = root.doc("signals/" + newName + "/items/" + s.id);
+      await q.add(b => b.set(newRef, sd));
+      oldSignalRefs.push(s.ref); newSignalRefs.push(newRef);
+    }
+    for (const other of dmOthers) {
+      if (!other || other === oldName || other === newName) continue;
+      const qs = await root.collection("signals/" + other + "/items").where("from", "==", oldName).get();
+      for (const s of qs.docs) {
+        const original = s.data();
+        const sd = Object.assign({}, original, { from: newName });
+        if (sd.room && dmRoomMap.has(sd.room)) sd.room = dmRoomMap.get(sd.room);
+        await q.add(b => b.set(s.ref, sd));
+        otherSignalOriginals.push({ ref: s.ref, data: original });
+      }
+    }
+    await q.flush();
+    finalUser = Object.assign({}, next); delete finalUser.renaming;
+    await newRef.set(finalUser);
+  } catch (e) {
+    try { await rollbackClaim(); } catch (err) {}
+    for (const id of newDmIds) { try { await deleteFirebaseRoom(id); } catch (err) {} }
+    for (const ref of newOtherIndexRefs) { try { await ref.delete(); } catch (err) {} }
+    for (const ref of newPushRefs) { try { await ref.delete(); } catch (err) {} }
+    for (const ref of newSignalRefs) { try { await ref.delete(); } catch (err) {} }
+    for (const s of otherSignalOriginals) { try { await s.ref.set(s.data); } catch (err) {} }
+    for (const id of groupIds) {
+      try {
+        const ref = root.doc("rooms/" + id), snap = await ref.get();
+        if (!snap.exists) continue;
+        const rd = snap.data(), upd = {};
+        if (Array.isArray(rd.members) && rd.members.includes(newName)) upd.members = replaceName(rd.members, newName, oldName);
+        if (rd.owner === newName) upd.owner = oldName;
+        if (Array.isArray(rd.admins) && rd.admins.includes(newName)) upd.admins = replaceName(rd.admins, newName, oldName);
+        if (rd.last && rd.last.u === newName) upd.last = Object.assign({}, rd.last, { u: oldName });
+        if (Object.keys(upd).length) await ref.update(upd);
+        const msgs = await ref.collection("messages").where("u", "==", newName).get();
+        for (const m of msgs.docs) await m.ref.update({ u: oldName });
+        const evs = await ref.collection("events").where("msg.u", "==", newName).get();
+        for (const ev of evs.docs) {
+          const ed = ev.data();
+          await ev.ref.set(Object.assign({}, ed, { msg: Object.assign({}, ed.msg, { u: oldName }) }));
+        }
+      } catch (err) {}
+    }
+    throw e;
+  }
+  for (const id of oldDmIds) { try { await deleteFirebaseRoom(id); } catch (e) {} }
+  for (const ref of oldOtherIndexRefs) { try { await ref.delete(); } catch (e) {} }
+  for (const ref of oldPushRefs) { try { await ref.delete(); } catch (e) {} }
+  for (const ref of oldSignalRefs) { try { await ref.delete(); } catch (e) {} }
+  try { await deleteFirebaseTree(oldRef); }
+  catch (e) { try { await oldRef.delete(); } catch (err) {} }
+  return { user: finalUser };
+}
+
+/* Delete a document and its subcollections (used for placeholder user
+   trees, push subscriptions and call signal lists). */
+async function deleteFirebaseRoomDoc(ref) {
+  await deleteFirebaseTree(ref);
+}
+
+async function redisReplaceList(key, values) {
+  const cmds = [["DEL", key]];
+  for (let i = 0; i < values.length; i += 40) cmds.push(["RPUSH", key, ...values.slice(i, i + 40)]);
+  await rx(cmds);
+}
+
+async function renameUserRedis(oldName, newName, patch) {
+  if (oldName === newName) return { error: "same_name" };
+  const lockKey = "lock:rename:" + oldName;
+  const lock = await r1("SET", lockKey, "1", "NX", "EX", 60);
+  if (lock !== "OK") return { error: "try_again" };
+  let claimedNew = false, movedGoogleKey = "";
+  const cleanupKeys = [], otherRoomMoves = [], otherSignalRestores = [];
+  try {
+    const oldUser = parse(await r1("GET", "user:" + oldName));
+    if (!oldUser) return { error: "no_user" };
+    const next = Object.assign({}, oldUser, patch || {}, { name: newName, updatedAt: Date.now() });
+    const roomIds = (await r1("SMEMBERS", "user:" + oldName + ":rooms")) || [];
+    const dmMoves = [], dmOthers = new Set();
+    const dmRoomMap = new Map();
+    for (const id of roomIds) {
+      if (id[0] !== "d") continue;
+      const other = otherOf(id, oldName);
+      const newId = dmId(newName, other === oldName ? newName : other);
+      if (await r1("GET", "room:" + newId + ":meta")) return { error: "name_taken" };
+      dmMoves.push({ oldId: id, newId, other, self: other === oldName });
+      dmRoomMap.set(id, newId);
+    }
+    if ((await r1("SET", "user:" + newName, JSON.stringify(next), "NX")) !== "OK") return { error: "name_taken" };
+    claimedNew = true;
+    cleanupKeys.push("user:" + newName, "user:" + newName + ":rooms");
+
+    for (const id of roomIds) {
+      if (id[0] === "g") {
+        const members = (await r1("SMEMBERS", "room:" + id + ":members")) || [];
+        if (members.includes(oldName)) {
+          await rx([["SREM", "room:" + id + ":members", oldName], ["SADD", "room:" + id + ":members", newName]]);
+        }
+        const meta = parse(await r1("GET", "room:" + id + ":meta"));
+        if (meta) {
+          let changed = false;
+          if (meta.owner === oldName) { meta.owner = newName; changed = true; }
+          if (Array.isArray(meta.admins) && meta.admins.includes(oldName)) {
+            meta.admins = replaceName(meta.admins, oldName, newName); changed = true;
+          }
+          if (changed) await r1("SET", "room:" + id + ":meta", JSON.stringify(meta));
+        }
+        for (const [suffix, field] of [["msgs", "u"], ["events", "msg"]]) {
+          const raw = (await r1("LRANGE", "room:" + id + ":" + suffix, 0, -1)) || [];
+          let changed = false;
+          const out = raw.map(v => {
+            const o = parse(v); if (!o) return v;
+            const target = field === "msg" ? o.msg : o;
+            if (target && target.u === oldName) { target.u = newName; changed = true; return JSON.stringify(o); }
+            return v;
+          });
+          if (changed) await redisReplaceList("room:" + id + ":" + suffix, out);
+        }
+        await r1("SADD", "user:" + newName + ":rooms", id);
+      }
+    }
+
+    for (const mv of dmMoves) {
+      const { oldId, newId, other, self } = mv;
+      const meta = parse(await r1("GET", "room:" + oldId + ":meta")) || { id: oldId, type: "dm" };
+      meta.id = newId;
+      await r1("SET", "room:" + newId + ":meta", JSON.stringify(meta));
+      cleanupKeys.push("room:" + newId + ":meta");
+      const members = [...new Set(((await r1("SMEMBERS", "room:" + oldId + ":members")) || []).map(x => x === oldName ? newName : x))];
+      if (members.length) {
+        await r1("SADD", "room:" + newId + ":members", ...members);
+        cleanupKeys.push("room:" + newId + ":members");
+      }
+      for (const [suffix, field] of [["msgs", "u"], ["events", "msg"]]) {
+        const raw = (await r1("LRANGE", "room:" + oldId + ":" + suffix, 0, -1)) || [];
+        const out = raw.map(v => {
+          const o = parse(v); if (!o) return v;
+          const target = field === "msg" ? o.msg : o;
+          if (target && target.u === oldName) { target.u = newName; return JSON.stringify(o); }
+          return v;
+        });
+        if (out.length) {
+          await redisReplaceList("room:" + newId + ":" + suffix, out);
+          cleanupKeys.push("room:" + newId + ":" + suffix);
+        }
+      }
+      for (const suffix of ["seq", "ev"]) {
+        const val = await r1("GET", "room:" + oldId + ":" + suffix);
+        if (val != null) {
+          await r1("SET", "room:" + newId + ":" + suffix, val);
+          cleanupKeys.push("room:" + newId + ":" + suffix);
+        }
+      }
+      await r1("SADD", "user:" + newName + ":rooms", newId);
+      if (!self) {
+        dmOthers.add(other);
+        otherRoomMoves.push({ other, oldId, newId });
+        await rx([
+          ["SREM", "user:" + other + ":rooms", oldId],
+          ["SADD", "user:" + other + ":rooms", newId]
+        ]);
+      }
+    }
+
+    const pushRaw = (await r1("HGETALL", "push:" + oldName)) || [];
+    if (pushRaw.length) {
+      const cmds = [];
+      for (let i = 0; i + 1 < pushRaw.length; i += 2) cmds.push(["HSET", "push:" + newName, pushRaw[i], pushRaw[i + 1]]);
+      await rx(cmds);
+      cleanupKeys.push("push:" + newName);
+    }
+
+    const sigRaw = (await r1("LRANGE", "user:" + oldName + ":signals", 0, -1)) || [];
+    if (sigRaw.length) {
+      const out = sigRaw.map(v => {
+        const s = parse(v); if (!s) return v;
+        if (s.to === oldName) s.to = newName;
+        if (s.from === oldName) s.from = newName;
+        if (s.room && dmRoomMap.has(s.room)) s.room = dmRoomMap.get(s.room);
+        return JSON.stringify(s);
+      });
+      await redisReplaceList("user:" + newName + ":signals", out);
+      cleanupKeys.push("user:" + newName + ":signals");
+    }
+    for (const other of dmOthers) {
+      if (!other || other === oldName || other === newName) continue;
+      const raw = (await r1("LRANGE", "user:" + other + ":signals", 0, -1)) || [];
+      let changed = false;
+      const out = raw.map(v => {
+        const s = parse(v);
+        if (s && s.from === oldName) {
+          s.from = newName;
+          if (s.room && dmRoomMap.has(s.room)) s.room = dmRoomMap.get(s.room);
+          changed = true; return JSON.stringify(s);
+        }
+        if (s && s.room && dmRoomMap.has(s.room)) { s.room = dmRoomMap.get(s.room); changed = true; return JSON.stringify(s); }
+        return v;
+      });
+      if (changed) {
+        await redisReplaceList("user:" + other + ":signals", out);
+        otherSignalRestores.push({ other, raw });
+      }
+    }
+    if (next.googleSub) {
+      const gkey = "google:" + next.googleSub;
+      await r1("SET", gkey, newName);
+      movedGoogleKey = gkey;
+    }
+
+    const cmds = [["DEL", "user:" + oldName], ["DEL", "user:" + oldName + ":rooms"], ["DEL", "user:" + oldName + ":signals"], ["DEL", "push:" + oldName]];
+    for (const mv of dmMoves) {
+      for (const suffix of ["meta", "members", "msgs", "events", "seq", "ev"]) cmds.push(["DEL", "room:" + mv.oldId + ":" + suffix]);
+    }
+    await rx(cmds);
+    claimedNew = false;
+    return { user: next };
+  } catch (e) {
+    if (claimedNew) {
+      try { await r1("DEL", "user:" + newName); } catch (err) {}
+      for (const key of cleanupKeys) { if (key !== "user:" + newName) { try { await r1("DEL", key); } catch (err) {} } }
+      for (const m of otherRoomMoves) {
+        try { await rx([["SREM", "user:" + m.other + ":rooms", m.newId], ["SADD", "user:" + m.other + ":rooms", m.oldId]]); } catch (err) {}
+      }
+      for (const s of otherSignalRestores) {
+        try { await redisReplaceList("user:" + s.other + ":signals", s.raw); } catch (err) {}
+      }
+      if (movedGoogleKey && oldName) {
+        try { await r1("SET", movedGoogleKey, oldName); } catch (err) {}
+      }
+    }
+    throw e;
+  } finally {
+    try { await r1("DEL", lockKey); } catch (e) {}
+  }
+}
+
+async function renameUser(oldName, newName, patch) {
+  if (useFirebase()) return renameUserFirebase(oldName, newName, patch);
+  return renameUserRedis(oldName, newName, patch);
 }
 
 /* Copy a changed profile into the DM list of everyone who talks to this user,
@@ -731,6 +1313,7 @@ async function limit(key, max, secs) {
 module.exports = {
   configured, mode, limit,
   getUser, createUser, saveUser, syncPeer,
+  getUserByGoogleSub, setGoogleSub, renameUser,
   roomCount, isMember, members, membersOf, createDm, createGroup, joinRoom, leaveRoom,
   getRoom, groupAdmin, updateGroupProfile, addGroupMember, removeGroupMember,
   setGroupAdmin, rotateGroupCode, deleteGroup,
