@@ -708,21 +708,56 @@
   function openProfile() {
     if (!C.token) { toast("Sign in to chat first."); return; }
     C.groupOpen = false; C.groupInfo = null; C.groupDraft = null;
-    C.pending = { display: C.profile.display || C.profile.name || C.name, bio: C.profile.bio || "", avatar: C.profile.avatar || "" };
+    C.pending = { username: C.name, display: C.profile.display || C.profile.name || C.name, bio: C.profile.bio || "", avatar: C.profile.avatar || "" };
     C.profileOpen = true; C.panel = ""; C.menu = 0; render();
-    setTimeout(() => { const el = $("#profileName"); if (el) el.focus(); }, 40);
+    setTimeout(() => { const el = $("#profileUsername") || $("#profileName"); if (el) el.focus(); }, 40);
   }
   function closeProfile() {
     C.profileOpen = false; C.pending = null; C.avatarBusy = false; render();
+  }
+  async function applyAccountRename(j, oldName) {
+    const newName = j.name;
+    const mapRoom = id => {
+      if (!id || id[0] !== "d") return id;
+      const parts = id.slice(2).split("~");
+      if (!parts.includes(oldName)) return id;
+      return "d_" + parts.map(x => x === oldName ? newName : x).sort().join("~");
+    };
+    if (C.cur) C.cur = mapRoom(C.cur);
+    if (C.pendingRoom) C.pendingRoom = mapRoom(C.pendingRoom);
+    for (const k of Object.keys(C.seen || {})) {
+      const nk = mapRoom(k);
+      if (nk !== k) { C.seen[nk] = C.seen[k]; delete C.seen[k]; }
+    }
+    saveSeen();
+    C.token = j.token; C.name = newName;
+    C.profile = j.profile || Object.assign({}, C.profile, { name: newName });
+    try { localStorage.setItem(TOKEN_KEY, JSON.stringify({ token: j.token, name: newName })); } catch (e) {}
+    if (C.guestCreds && C.guestCreds.name === oldName) saveGuestCreds(newName, C.guestCreds.password);
+    if (CALL.room && CALL.room[0] === "d") CALL.room = mapRoom(CALL.room);
+    C.msgs = new Map(); C.ev = {};
+    C.groupOpen = false; C.groupInfo = null; C.groupDraft = null; C.groupConfirm = ""; C.groupNew = "";
+    await refreshRooms();
+    if (C.cur && C.rooms.some(r => r.id === C.cur)) await openRoom(C.cur);
+    render();
   }
   async function saveProfile(e) {
     e.preventDefault();
     if (C.avatarBusy) { toast("Wait for the photo to finish uploading."); return; }
     const p = C.pending || {};
+    const username = normName(p.username);
+    if (!NAME_RE.test(username)) { toast(ERR.bad_name); return; }
     const btn = $("button[type=submit]", e.target); if (btn) btn.disabled = true;
+    const oldName = C.name;
     try {
-      const j = await api({ action: "saveProfile", display: p.display || "", bio: p.bio || "", avatar: p.avatar || "" });
-      C.profile = j.profile; C.profileOpen = false; C.pending = null;
+      const j = await api({ action: "saveProfile", username, display: p.display || "", bio: p.bio || "", avatar: p.avatar || "" });
+      if (j.token && j.name && j.name !== oldName) {
+        C.profileOpen = false; C.pending = null;
+        await applyAccountRename(j, oldName);
+        toast("Username changed to @" + C.name + ". Your chats were kept.");
+        return;
+      }
+      C.profile = j.profile || C.profile; C.profileOpen = false; C.pending = null;
       await refreshRooms(); render(); toast("Profile updated.");
     } catch (er) { say(er); if (btn) btn.disabled = false; }
   }
@@ -759,12 +794,15 @@
           h("p", { class: "small muted" }, "A square photo looks best. JPG, PNG or WebP.")),
         file,
         h("div", {},
+          h("label", { class: "lbl", for: "profileUsername" }, "Username"),
+          h("input", { class: "in", id: "profileUsername", name: "username", maxlength: "20", autocomplete: "username", autocapitalize: "none", spellcheck: "false", value: p.username != null ? p.username : C.name, oninput: e => { p.username = e.target.value; } }),
+          h("p", { class: "small muted", style: "margin:4px 0 0" }, "3–20 letters, numbers or underscores. Changing it keeps your chats and rejects a username someone already uses.")),
+        h("div", {},
           h("label", { class: "lbl", for: "profileName" }, "Display name"),
           h("input", { class: "in", id: "profileName", name: "display", maxlength: "40", autocomplete: "nickname", value: p.display || "", oninput: e => { p.display = e.target.value; } })),
         h("div", {},
           h("label", { class: "lbl", for: "profileBio" }, "Bio"),
           h("textarea", { class: "in", id: "profileBio", name: "bio", rows: "3", maxlength: "160", placeholder: "Class 10 · loves maths and badminton", oninput: e => { p.bio = e.target.value; } }, p.bio || "")),
-        h("p", { class: "small muted" }, "Your username @" + C.name + " stays the same. Friends find you by it."),
         guestBox,
         h("div", { class: "profile-actions" },
           h("button", { class: "btn ghost", type: "button", onclick: closeProfile }, "Cancel"),
