@@ -381,7 +381,7 @@ async function renameUserFirebase(oldName, newName, patch) {
 
   const q = batchQueue();
   const oldDmIds = [], newDmIds = [], newOtherIndexRefs = [], oldOtherIndexRefs = [];
-  const newPushRefs = [], oldPushRefs = [], newSignalRefs = [], oldSignalRefs = [];
+  const newPushRefs = [], newSignalRefs = [];
   const otherSignalOriginals = [], groupIds = [];
   const dmOthers = new Set();
   const dmRoomMap = new Map(plans.filter(p => p.kind === "dm").map(p => [p.id, p.newId]));
@@ -453,7 +453,7 @@ async function renameUserFirebase(oldName, newName, patch) {
     for (const p of pushSnap.docs) {
       const newRef = root.doc("push/" + newName + "/subs/" + p.id);
       await q.add(b => b.set(newRef, Object.assign({}, p.data())));
-      oldPushRefs.push(p.ref); newPushRefs.push(newRef);
+      newPushRefs.push(newRef);
     }
     const sigSnap = await root.collection("signals/" + oldName + "/items").get();
     for (const s of sigSnap.docs) {
@@ -463,7 +463,7 @@ async function renameUserFirebase(oldName, newName, patch) {
       if (sd.room && dmRoomMap.has(sd.room)) sd.room = dmRoomMap.get(sd.room);
       const newRef = root.doc("signals/" + newName + "/items/" + s.id);
       await q.add(b => b.set(newRef, sd));
-      oldSignalRefs.push(s.ref); newSignalRefs.push(newRef);
+      newSignalRefs.push(newRef);
     }
     for (const other of dmOthers) {
       if (!other || other === oldName || other === newName) continue;
@@ -509,8 +509,8 @@ async function renameUserFirebase(oldName, newName, patch) {
   }
   for (const id of oldDmIds) { try { await deleteFirebaseRoom(id); } catch (e) {} }
   for (const ref of oldOtherIndexRefs) { try { await ref.delete(); } catch (e) {} }
-  for (const ref of oldPushRefs) { try { await ref.delete(); } catch (e) {} }
-  for (const ref of oldSignalRefs) { try { await ref.delete(); } catch (e) {} }
+  try { await deleteFirebaseTree(root.doc("push/" + oldName)); } catch (e) {}
+  try { await deleteFirebaseTree(root.doc("signals/" + oldName)); } catch (e) {}
   try { await deleteFirebaseTree(oldRef); }
   catch (e) { try { await oldRef.delete(); } catch (err) {} }
   return { user: finalUser };
