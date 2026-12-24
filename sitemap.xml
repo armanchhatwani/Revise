@@ -10,6 +10,9 @@
     <loc>https://revisedesk.vercel.app/terms.html</loc>
   </url>
   <url>
-  <loc>https://revisedesk.vercel.app/about.html</loc>
+    <loc>https://revisedesk.vercel.app/about.html</loc>
+  </url>
+  <url>
+    <loc>https://revisedesk.vercel.app/download.html</loc>
   </url>
 </urlset>

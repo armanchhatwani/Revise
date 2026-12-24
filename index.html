@@ -4,10 +4,10 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Revise Desk – Free Online Study Planner & AI Tutor</title>
+<title>Revise Desk – Free Online Study Planner, AI Tutor & Games</title>
 
 <meta name="description"
-content="Revise Desk is an online study platform for students. Organize tasks, use a focus timer, learn with a built-in tutor, practice quizzes and track study progress.">
+content="Revise Desk is an online study platform for students. Organize tasks, use a focus timer, learn with a built-in tutor, play learning games, practice quizzes and track study progress.">
 
 <meta name="robots" content="index, follow">
 <link rel="canonical" href="https://revisedesk.vercel.app/">
@@ -36,7 +36,7 @@ content="Your all-in-one online study planner and learning platform.">
   "@type": "SoftwareApplication",
   "name": "Revise Desk",
   "url": "https://revisedesk.vercel.app/",
-  "description": "An online study platform with a focus timer, study planner, educational tutor, quizzes and progress tracking.",
+  "description": "An online study platform with a focus timer, study planner, educational tutor, quizzes, learning games and progress tracking.",
   "applicationCategory": "EducationalApplication",
   "operatingSystem": "Web Browser",
   "author": {
@@ -60,6 +60,7 @@ content="Your all-in-one online study planner and learning platform.">
     <a href="#plan" data-view="plan"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 6h11M9 12h11M9 18h11"/><path d="m3.5 6 1 1 2-2M3.5 12l1 1 2-2M3.5 18l1 1 2-2"/></svg>Plan</a>
     <a href="#tutor" data-view="tutor"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 5h14a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1h-8l-5 4v-4H5a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1Z"/></svg>Tutor</a>
     <a href="#quiz" data-view="quiz"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M9.5 9.5a2.5 2.5 0 1 1 3.5 2.3c-.7.4-1 .9-1 1.7M12 17h.01"/></svg>Quiz</a>
+    <a href="#games" data-view="games"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17.32 5H6.68a4 4 0 0 0-3.978 3.59c-.006.052-.01.101-.017.152C2.604 9.416 2 14.456 2 16a3 3 0 0 0 3 3c1 0 1.5-.5 2-1l1.414-1.414A2 2 0 0 1 9.828 16h4.344a2 2 0 0 1 1.414.586L17 18c.5.5 1 1 2 1a3 3 0 0 0 3-3c0-1.545-.604-6.584-.685-7.258-.007-.05-.011-.1-.017-.151A4 4 0 0 0 17.32 5Z"/><path d="M6 12h4M8 10v4M15 13h.01M18 11h.01"/></svg>Games</a>
     <a href="#chat" data-view="chat"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 11a3 3 0 1 0-3-3M3 20v-1a5 5 0 0 1 5-5h2a5 5 0 0 1 5 5v1M8.5 11a3 3 0 1 0 0-6 3 3 0 0 0 0 6ZM17 14.2a4.6 4.6 0 0 1 4 4.5V20"/></svg>Chat<span class="dot" id="chatDot" hidden></span></a>
     <a href="#progress" data-view="progress"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg>Progress</a>
     <a href="#settings" data-view="settings"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1.08-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1.08 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 1 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 1-1.51 1Z"/></svg>Settings</a>
@@ -218,6 +219,12 @@ content="Your all-in-one online study planner and learning platform.">
         </div>
       </section>
 
+      <!-- GAMES -->
+      <section class="view" id="v-games" aria-labelledby="h-games" hidden>
+        <header class="view-head"><div><p class="eyebrow">Learn by playing</p><h2 id="h-games">Games</h2></div></header>
+        <div id="gameRoot"></div>
+      </section>
+
       <!-- CHAT -->
       <section class="view" id="v-chat" aria-labelledby="h-chat" hidden>
         <h2 class="sr" id="h-chat">Chat</h2>
@@ -296,12 +303,25 @@ A phone that is completely powered off cannot run any app, browser or service wo
             </div>
           </article>
 
+          <article class="card" aria-labelledby="h-apps">
+            <h2 id="h-apps">Get the app</h2>
+            <p class="small muted">Install Revise Desk on your phone or computer. The Android app and desktop launchers open your study desk in its own window.</p>
+            <div class="card-actions">
+              <a class="button-link" href="downloads/ReviseDesk-1.11.0.apk" download>Android (.apk)</a>
+              <a class="button-link" href="downloads/ReviseDesk-1.11.0-windows.exe" download>Windows (.exe)</a>
+              <a class="button-link" href="downloads/revise-desk_1.11.0_all.deb" download>Linux (.deb)</a>
+            </div>
+            <p class="small muted" style="margin-top:10px"><a href="download.html">Installation help and all downloads</a></p>
+          </article>
+
           <article class="card" aria-labelledby="h-about">
             <h2 id="h-about">About</h2>
-            <p><b>Revise Desk</b> · version 1.10.0</p>
-            <p class="small muted" style="margin-top:4px">Focus timer, planner, tutor, quizzes, progress and class chat in one study desk.</p>
+            <p><b>Revise Desk</b> · version 1.11.0</p>
+            <p class="small muted" style="margin-top:4px">Focus timer, planner, tutor, quizzes, learning games, progress and class chat in one study desk.</p>
             <div class="card-actions">
               <a href="about.html" class="button-link">Learn more about Revise Desk</a>
+              <a href="download.html" class="button-link secondary">Download apps</a>
+              <a href="about.html#compare" class="button-link secondary">Compare</a>
               <a href="privacy.html" class="button-link secondary">Privacy policy</a>
               <a href="terms.html" class="button-link secondary">Terms of use</a>
             </div>

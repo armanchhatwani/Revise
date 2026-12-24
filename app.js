@@ -200,7 +200,7 @@ const LS = "padhai-desk-v1";
 const blank = () => ({
   v: 1, updatedAt: 0, xp: 0, goal: 30, lang: "Hinglish", focusMin: 25, lastSubject: "",
   subjects: ["Maths", "Science", "English", "Social Science", "Physics", "Chemistry", "Biology", "Coding"],
-  sessions: [], tasks: [], quizzes: [], quizXp: {}, badges: {}, tasksDone: 0, seeded: false
+  sessions: [], tasks: [], quizzes: [], quizXp: {}, gameBest: 0, gamePlays: 0, gameXp: {}, badges: {}, tasksDone: 0, seeded: false
 });
 let S = blank();
 try { const raw = localStorage.getItem(LS); if (raw) S = Object.assign(blank(), JSON.parse(raw)); } catch (e) {}
@@ -247,6 +247,7 @@ const BADGES = [
   { id: "s7", name: "Week warrior", desc: "7-day streak", test: () => bestStreak() >= 7 },
   { id: "h10", name: "Ten hours", desc: "10 hours of focus in total", test: () => totalMin() >= 600 },
   { id: "ace", name: "Quiz ace", desc: "Full marks on a 5-question quiz", test: () => S.quizzes.some(q => q.total >= 5 && q.score === q.total) },
+  { id: "blitz", name: "Brain blitz", desc: "Score 10+ in Brain Blitz", test: () => (Number(S.gameBest) || 0) >= 10 },
   { id: "t10", name: "Task finisher", desc: "Complete 10 tasks", test: () => S.tasksDone >= 10 }
 ];
 function checkBadges() {
@@ -258,9 +259,10 @@ function addXp(n) {
 }
 
 /* ---------- navigation ---------- */
-const VIEWS = ["today", "plan", "tutor", "quiz", "chat", "progress", "settings"];
+const VIEWS = ["today", "plan", "tutor", "quiz", "games", "chat", "progress", "settings"];
 function route() {
   const v = VIEWS.includes(location.hash.slice(1)) ? location.hash.slice(1) : "today";
+  if (v !== "games") cancelGame();
   VIEWS.forEach(n => { $("#v-" + n).hidden = n !== v; });
   $$(".tabs a[data-view]").forEach(a => { if (a.dataset.view === v) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current"); });
   $("#main").scrollTo(0, 0);
@@ -896,6 +898,235 @@ function next() {
   renderQuiz();
 }
 
+/* ---------- games ---------- */
+const GAME_SECONDS = 60, GAME_XP_CAP = 50;
+const GAME = {
+  phase: "idle", running: false, subject: "Mixed", score: 0, answered: 0, combo: 0, bestCombo: 0,
+  pool: [], idx: 0, q: null, locked: false, endAt: 0, tickId: null, nextId: null, reward: 0, newBest: false
+};
+let gameAudio = null;
+function gameNames() {
+  try { return window.QBANK && window.QBANK.names ? window.QBANK.names() : ["Mixed", "Maths"]; }
+  catch (e) { return ["Mixed", "Maths"]; }
+}
+function gamePool(subject, n) {
+  try { return (window.QBANK && window.QBANK.make(subject, n)) || []; }
+  catch (e) { return []; }
+}
+function gameXpToday() { const used = S.gameXp && S.gameXp[dkey(Date.now())]; return Number(used) || 0; }
+function gameBeep(ok) {
+  try {
+    const AC = window.AudioContext || window.webkitAudioContext; if (!AC) return;
+    if (!gameAudio) gameAudio = new AC();
+    if (gameAudio.state === "suspended") gameAudio.resume().catch(() => {});
+    const t = gameAudio.currentTime, o = gameAudio.createOscillator(), g = gameAudio.createGain();
+    o.type = ok ? "triangle" : "sawtooth";
+    o.frequency.setValueAtTime(ok ? 740 : 190, t);
+    if (ok) o.frequency.exponentialRampToValueAtTime(1040, t + 0.1);
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.exponentialRampToValueAtTime(ok ? 0.08 : 0.05, t + 0.012);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + 0.18);
+    o.connect(g).connect(gameAudio.destination); o.start(t); o.stop(t + 0.22);
+  } catch (e) {}
+}
+function gamePaintHud() {
+  const left = Math.max(0, GAME.endAt - Date.now()), secs = Math.ceil(left / 1000);
+  const bar = $("#gameBar"), time = $("#gameTime"), wrap = $("#gameBarWrap");
+  if (bar) bar.style.width = Math.max(0, Math.min(100, left / (GAME_SECONDS * 1000) * 100)) + "%";
+  if (time) time.textContent = String(secs);
+  if (wrap) wrap.setAttribute("aria-valuenow", String(secs));
+}
+function gameTick() {
+  if (!GAME.running) return;
+  if (GAME.endAt - Date.now() <= 0) { endGame(); return; }
+  gamePaintHud();
+}
+function focusGameOption() {
+  const first = $("#gameOpts .game-opt");
+  if (first) { try { first.focus({ preventScroll: true }); } catch (e) { first.focus(); } }
+}
+function cancelGame() {
+  const wasPlaying = GAME.phase === "playing" || GAME.running;
+  if (GAME.tickId) clearInterval(GAME.tickId);
+  if (GAME.nextId) clearTimeout(GAME.nextId);
+  GAME.tickId = GAME.nextId = null;
+  GAME.running = false; GAME.locked = false; GAME.q = null;
+  if (GAME.phase === "playing") GAME.phase = "idle";
+  if (wasPlaying) renderGame();
+}
+function backToGameIdle() {
+  if (GAME.tickId) clearInterval(GAME.tickId);
+  if (GAME.nextId) clearTimeout(GAME.nextId);
+  GAME.tickId = GAME.nextId = null;
+  GAME.running = false; GAME.locked = false; GAME.q = null; GAME.phase = "idle";
+  renderGame();
+}
+function startGame() {
+  if (!window.QBANK) { toast("Questions are still loading. Try again in a moment."); return; }
+  if (GAME.tickId) clearInterval(GAME.tickId);
+  if (GAME.nextId) clearTimeout(GAME.nextId);
+  const names = gameNames(), subject = names.includes(GAME.subject) ? GAME.subject : "Mixed";
+  const pool = gamePool(subject, 80);
+  if (!pool.length) { toast("No questions found for that subject."); return; }
+  GAME.phase = "playing"; GAME.running = true; GAME.subject = subject;
+  GAME.score = 0; GAME.answered = 0; GAME.combo = 0; GAME.bestCombo = 0;
+  GAME.pool = pool; GAME.idx = 0; GAME.q = null; GAME.locked = false;
+  GAME.reward = 0; GAME.newBest = false;
+  GAME.endAt = Date.now() + GAME_SECONDS * 1000;
+  GAME.tickId = setInterval(gameTick, 100);
+  nextGameQuestion();
+}
+function nextGameQuestion() {
+  if (!GAME.running) return;
+  if (GAME.idx >= GAME.pool.length) {
+    const more = gamePool(GAME.subject, 80);
+    if (more.length) { GAME.pool = more; GAME.idx = 0; }
+    else if (GAME.pool.length) GAME.idx = 0;
+    else { endGame(); return; }
+  }
+  GAME.q = GAME.pool[GAME.idx++];
+  GAME.locked = false;
+  renderGame();
+  gamePaintHud();
+  focusGameOption();
+}
+function gameAnswer(i) {
+  if (!GAME.running || GAME.locked || !GAME.q) return;
+  GAME.locked = true; GAME.answered++;
+  const q = GAME.q, right = i === q.a;
+  if (right) { GAME.score++; GAME.combo++; GAME.bestCombo = Math.max(GAME.bestCombo, GAME.combo); }
+  else GAME.combo = 0;
+  $$("#gameOpts .game-opt").forEach((b, idx) => {
+    b.disabled = true;
+    if (idx === q.a) b.classList.add("right");
+    else if (idx === i) b.classList.add("wrong");
+  });
+  const scoreEl = $("#gameScore"), comboEl = $("#gameCombo"), feed = $("#gameFeed");
+  if (scoreEl) scoreEl.textContent = String(GAME.score);
+  if (comboEl) comboEl.textContent = String(GAME.combo);
+  if (feed) feed.textContent = right
+    ? ["Nice!", "Correct!", "Yes!", "On a roll!"][Math.min(GAME.combo - 1, 3)]
+    : "Not quite — the answer is " + q.o[q.a];
+  gameBeep(right);
+  GAME.nextId = setTimeout(() => { GAME.nextId = null; if (GAME.running) nextGameQuestion(); }, right ? 320 : 750);
+}
+function endGame() {
+  if (!GAME.running) return;
+  GAME.running = false;
+  if (GAME.tickId) clearInterval(GAME.tickId);
+  if (GAME.nextId) clearTimeout(GAME.nextId);
+  GAME.tickId = GAME.nextId = null;
+  const score = GAME.score, prevBest = Number(S.gameBest) || 0;
+  GAME.newBest = score > prevBest;
+  if (GAME.newBest) S.gameBest = score;
+  S.gamePlays = (Number(S.gamePlays) || 0) + 1;
+  if (!S.gameXp || typeof S.gameXp !== "object") S.gameXp = {};
+  const day = dkey(Date.now()), used = Number(S.gameXp[day]) || 0;
+  GAME.reward = Math.max(0, Math.min(score * 5, GAME_XP_CAP - used));
+  if (GAME.reward > 0) { S.gameXp[day] = used + GAME.reward; addXp(GAME.reward); }
+  checkBadges(); save(); renderProgress(); renderToday();
+  GAME.phase = "ended";
+  renderGame();
+}
+function renderGameIdle() {
+  const names = gameNames();
+  if (!names.includes(GAME.subject)) GAME.subject = names[0] || "Mixed";
+  const best = Number(S.gameBest) || 0, plays = Number(S.gamePlays) || 0, used = gameXpToday();
+  const pct = Math.min(100, Math.round(used / GAME_XP_CAP * 100));
+  const arena = h("article", { class: "game-arena game-idle", "aria-labelledby": "gameTitle" },
+    h("div", { class: "game-top" },
+      h("div", {}, h("p", { class: "game-eyebrow" }, "60-second challenge"), h("h3", { class: "game-title", id: "gameTitle" }, "Brain Blitz")),
+      h("div", { class: "game-best" }, h("span", {}, "Personal best"), h("b", { class: "num" }, String(best)))
+    ),
+    h("p", { class: "game-lead" }, "Race the clock. Answer as many questions as you can before the timer runs out."),
+    h("div", { class: "game-field" },
+      h("span", { class: "lbl" }, "Choose a subject"),
+      h("div", { class: "chips game-subjects", role: "group", "aria-label": "Game subject" },
+        ...names.map(n => h("button", {
+          class: "chip", type: "button", "aria-pressed": String(n === GAME.subject),
+          onclick: () => { if (GAME.phase === "idle") { GAME.subject = n; renderGame(); } }
+        }, n))
+      )
+    ),
+    h("div", { class: "game-start-row" },
+      h("button", { class: "btn hi game-start", type: "button", onclick: startGame }, "Start game"),
+      h("span", { class: "game-hint" }, plays ? plays + " game" + (plays === 1 ? "" : "s") + " played" : "No games played yet")
+    )
+  );
+  const side = h("div", { class: "col" },
+    h("article", { class: "card" },
+      h("h2", {}, "How to play"),
+      h("ul", { class: "game-rules" },
+        h("li", {}, "You have 60 seconds to answer quick questions."),
+        h("li", {}, "Tap the right option. Correct answers build a streak."),
+        h("li", {}, "Each correct answer earns 5 XP, up to 50 XP a day."),
+        h("li", {}, "Your best score is saved on this device.")
+      )
+    ),
+    h("article", { class: "card", "aria-label": "Game record" },
+      h("h2", {}, "Your game record"),
+      h("div", { class: "game-record" },
+        h("div", {}, h("span", { class: "cap" }, "Personal best"), h("b", { class: "num" }, String(best), h("small", {}, " correct"))),
+        h("div", {}, h("span", { class: "cap" }, "Games played"), h("b", { class: "num" }, String(plays))),
+        h("div", {}, h("span", { class: "cap" }, "Game XP today"), h("b", { class: "num" }, used + " / " + GAME_XP_CAP))
+      ),
+      h("div", { class: "meter", role: "progressbar", "aria-label": "Game XP earned today", "aria-valuemin": "0", "aria-valuemax": "100", "aria-valuenow": String(pct) }, h("i", { style: "width:" + pct + "%" }))
+    )
+  );
+  return h("div", { class: "grid2 even" }, arena, side);
+}
+function renderGamePlaying() {
+  const q = GAME.q;
+  if (!q) return h("div", { class: "card" }, "Loading…");
+  const left = Math.max(0, GAME.endAt - Date.now()), secs = Math.ceil(left / 1000);
+  return h("article", { class: "game-arena game-playing", "aria-labelledby": "gameQ" },
+    h("div", { class: "game-hud" },
+      h("div", { class: "game-hud-item" }, h("span", {}, "Time"), h("b", { class: "num", id: "gameTime", role: "timer" }, String(secs))),
+      h("div", { class: "game-hud-item" }, h("span", {}, "Score"), h("b", { class: "num", id: "gameScore" }, String(GAME.score))),
+      h("div", { class: "game-hud-item" }, h("span", {}, "Streak"), h("b", { class: "num", id: "gameCombo" }, String(GAME.combo)))
+    ),
+    h("div", { class: "game-bar", id: "gameBarWrap", role: "progressbar", "aria-label": "Time left", "aria-valuemin": "0", "aria-valuemax": String(GAME_SECONDS), "aria-valuenow": String(secs) }, h("i", { id: "gameBar" })),
+    h("p", { class: "game-subject-tag" }, GAME.subject),
+    h("h3", { class: "game-q", id: "gameQ", tabindex: "-1" }, q.q),
+    h("div", { class: "game-opts", id: "gameOpts" },
+      ...q.o.map((o, i) => h("button", { class: "game-opt", type: "button", onclick: () => gameAnswer(i) },
+        h("span", { class: "game-key", "aria-hidden": "true" }, String.fromCharCode(65 + i)),
+        h("span", { class: "game-opt-text" }, o)
+      ))
+    ),
+    h("div", { class: "game-feed", id: "gameFeed", role: "status", "aria-live": "polite" }, ""),
+    h("div", { class: "game-foot" }, h("button", { class: "btn chalk sm", type: "button", onclick: backToGameIdle }, "Quit game"))
+  );
+}
+function renderGameEnded() {
+  const best = Number(S.gameBest) || 0, score = GAME.score;
+  const acc = GAME.answered ? Math.round(score / GAME.answered * 100) : 0;
+  const rewardText = GAME.reward > 0 ? "+" + GAME.reward + " XP" : score > 0 ? "Daily game XP limit reached" : "No XP this round";
+  return h("article", { class: "game-arena game-ended", "aria-labelledby": "gameTitle" },
+    h("p", { class: "game-eyebrow" }, GAME.subject + " · 60 seconds"),
+    h("h3", { class: "game-title", id: "gameTitle" }, GAME.newBest ? "New personal best!" : "Time's up!"),
+    h("div", { class: "game-result-score num" }, String(score)),
+    h("p", { class: "game-result-line" }, "correct answers", GAME.answered ? " · " + acc + "% accuracy" : ""),
+    h("div", { class: "game-result-pills" },
+      h("span", { class: "game-pill" }, "Best: " + best),
+      h("span", { class: "game-pill" }, "Best streak: " + GAME.bestCombo),
+      h("span", { class: "game-pill hi" }, rewardText)
+    ),
+    h("div", { class: "game-start-row" },
+      h("button", { class: "btn hi", type: "button", onclick: startGame }, "Play again"),
+      h("button", { class: "btn chalk", type: "button", onclick: backToGameIdle }, "Change subject")
+    )
+  );
+}
+function renderGame() {
+  const root = $("#gameRoot"); if (!root) return;
+  let view;
+  if (GAME.phase === "playing" && GAME.running) view = renderGamePlaying();
+  else if (GAME.phase === "ended") view = renderGameEnded();
+  else view = renderGameIdle();
+  root.replaceChildren(view);
+}
+
 /* ---------- progress ---------- */
 function renderProgress() {
   const mins = totalMin();
@@ -930,7 +1161,7 @@ function renderSettings() {
   renderNotifySettings();
 }
 
-function renderAll() { renderSubjects(); renderToday(); renderTasks(); renderProgress(); renderSettings(); renderTutorChats(); renderQuiz(); renderTimer(); }
+function renderAll() { renderSubjects(); renderToday(); renderTasks(); renderProgress(); renderSettings(); renderTutorChats(); renderQuiz(); renderGame(); renderTimer(); }
 
 /* ---------- events ---------- */
 function init() {
@@ -1027,11 +1258,14 @@ function init() {
     clearTimeout(armT); armed = false; b.textContent = "Erase all my data";
     resetTimer(); S = blank(); S.seeded = true; T.dur = T.left = (S.focusMin || 25) * 60000; Q.items = []; save();
     cancelTutorWork();
+    if (GAME.tickId) clearInterval(GAME.tickId);
+    if (GAME.nextId) clearTimeout(GAME.nextId);
+    GAME.tickId = GAME.nextId = null; GAME.running = false; GAME.phase = "idle"; GAME.subject = "Mixed"; GAME.q = null;
     try { localStorage.removeItem(TUTOR_LS); } catch (e) {}
     tutorChats = [blankTutorChat()]; activeChatId = tutorChats[0].id; saveTutorChats();
     renderRelated([]); renderAll(); toast("All data erased.");
   });
-  const wakeTimer = () => { if (T.running) tick(); };
+  const wakeTimer = () => { if (T.running) tick(); if (GAME.running) gameTick(); };
   document.addEventListener("visibilitychange", () => { if (!document.hidden) wakeTimer(); });
   window.addEventListener("focus", wakeTimer);
   window.addEventListener("pageshow", wakeTimer);

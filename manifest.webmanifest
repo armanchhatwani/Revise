@@ -1,7 +1,7 @@
 {
   "name": "Revise Desk",
   "short_name": "Revise",
-  "description": "Revise Desk study desk: focus timer, planner, built-in tutor, quizzes and class chat.",
+  "description": "Revise Desk study desk: focus timer, planner, built-in tutor, quizzes, learning games, streaks and class chat.",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",

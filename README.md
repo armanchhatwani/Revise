@@ -1,6 +1,6 @@
 # Revise Desk
 
-A study desk for students: focus timer, task planner, **built-in tutor**, quizzes, streaks, XP and optional chat with profiles and calls.
+A study desk for students: focus timer, task planner, **built-in tutor**, quizzes, learning games, streaks, XP and optional chat with profiles and calls. Use it in a browser or install it as an Android, Windows or Linux app.
 
 The Tutor tab works the moment the page opens. It answers from a built-in bank of **12,000+ school questions** and solves maths step by step — no API key, no database and no setup. When it is unsure it searches the web for an answer with sources. Gemini AI is an optional upgrade for longer, open-ended answers.
 
@@ -22,6 +22,30 @@ npm start
 ```
 
 Open http://localhost:3000. Run `npm install` once so chat attachments can use the Vercel Blob SDK. The server reads `.env` automatically; on Render or Vercel, set the same values in the dashboard instead.
+
+## Games: Brain Blitz
+
+The **Games** tab holds Brain Blitz, a 60-second rapid-fire quiz built on the same question bank as the practice quiz. Pick Mixed, Maths or a subject, then answer as many multiple-choice questions as you can before the timer runs out.
+
+- Correct answers earn 5 XP, capped at 50 game XP per day. Your daily game counter resets each day like the quiz XP cap.
+- Your best score, games played, best streak and daily game XP are saved in `localStorage` with the rest of your progress.
+- Scoring 10 or more in a round unlocks the **Brain blitz** badge.
+- The game uses Web Audio tones for right and wrong answers, pauses its timer when you switch tabs (`visibilitychange`), and stops cleanly if you leave the Games tab, erase your data or quit a round.
+
+## Downloadable apps
+
+`download.html` is the download landing page. The ready-to-share files live in `downloads/` and are linked from Settings → Get the app, the About page and the download page:
+
+| File | Platform | What it is |
+| --- | --- | --- |
+| `downloads/ReviseDesk-1.11.0.apk` | Android 6.0+ | Native WebView wrapper (`com.armanchhatwani.revisedesk`) opening the live site, with back navigation, offline retry page, file chooser and camera/microphone permission handling |
+| `downloads/ReviseDesk-1.11.0-windows.exe` | Windows 10/11 x64 | Portable launcher that opens the site in an app window using Edge, Chrome, Chromium or Brave, then falls back to the default browser. No installation needed |
+| `downloads/revise-desk_1.11.0_all.deb` | Debian/Ubuntu | Installs a `revisedesk` launcher, application-menu entry and icons; opens in a Chromium-based app window or the default browser |
+| `downloads/SHA256SUMS.txt` | All | SHA-256 checksums; run `sha256sum -c SHA256SUMS.txt` inside `downloads/` |
+
+The desktop apps are thin launchers for the live site (`https://revisedesk.vercel.app/`), so updates and online features stay in sync. The APK and EXE are not distributed through an app store, so Android and Windows show a standard warning when installing. The Android signing key is kept outside this repository (`~/.android/revisedesk.keystore`); keep it safe so future APK updates can be signed with the same key.
+
+The **About** page includes the feature comparison table (`about.html#compare`) comparing Revise Desk with WhatsApp and Telegram.
 
 ## Deploy
 
@@ -158,7 +182,9 @@ What is a noun?
 | `tutor.js` | Built-in tutor engine: search, ranking, maths solver, fallbacks |
 | `tutor-math.js` | Exact maths engine: fractions, equations, systems, inequalities, algebra, calculus, counting |
 | `tutor-kb.js`, `tutor-concepts.js` | The question-and-answer bank |
-| `bank.js`, `facts1.js`, `facts2.js`, `facts3.js` | Quiz question bank (shared with the tutor) |
+| `bank.js`, `facts1.js`, `facts2.js`, `facts3.js` | Quiz and Brain Blitz question bank (shared with the tutor) |
+| `about.html` | About page, feature list and comparison table |
+| `download.html`, `downloads/` | App download page, `.apk`, `.exe`, `.deb` and checksums |
 | `api/ai.js` | Optional Gemini proxy (tutor, task splitting, quiz writing) and keyless web search for unsure answers. Server-side key, input limits, per-IP rate limit |
 | `api/chat.js`, `api/store.js`, `api/push.js`, `chat.js` | Optional chat: username/password accounts, Google sign-in, guest mode, profiles and avatars, direct messages, groups with admin controls, media messages, ringtones, Web Push notifications and WebRTC call signalling |
 | `api/upload.js`, `api/file.js` | Authenticated attachment uploads, plus the Firestore fallback that serves small files |
@@ -171,7 +197,8 @@ What is a noun?
 
 ## Things to know
 
-- Progress (XP, streak, tasks, sessions) is stored in each visitor's browser using `localStorage`. It does not sync between devices. Chat accounts are separate.
+- Progress (XP, streak, tasks, sessions, quiz results, game scores and badges) is stored in each visitor's browser using `localStorage`. It does not sync between devices. Chat accounts are separate.
+- Brain Blitz is local-only and single-player: it does not use the AI API, chat or a server, so it works offline after the app is cached.
 - The built-in tutor works offline after the first visit because the service worker caches the app and the knowledge base.
 - The rate limit in `api/ai.js` is per server instance, so it is a safety net, not a hard cap. Set a spending limit on your Google AI Studio project if you enable AI.
 - To change the tutor's data, edit `tutor-kb.js` or `tutor-concepts.js`; entries are `{ q, a, t }` (question, answer, tags). The engine indexes them automatically.

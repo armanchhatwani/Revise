@@ -11,8 +11,10 @@ Developer: Arman Chhatwani
 - Task planner for organizing schoolwork.
 - Built-in educational tutor.
 - Practice quizzes and question banks.
+- Brain Blitz, a 60-second learning game that earns XP.
 - Progress tracking, XP, and study streaks.
 - Optional student chat with profiles and calls.
+- Installable apps: Android (.apk), Windows (.exe) and Linux (.deb).
 
 ## Built-in Tutor
 
@@ -22,12 +24,14 @@ It can also search the web when it cannot confidently answer a question.
 
 ## Platform
 
-Revise Desk is a browser-based study application.
+Revise Desk is a browser-based study application with installable apps for Android, Windows and Linux.
 It is built with HTML, CSS, JavaScript, and a Node.js server for optional features.
 
 ## Important Pages
 
 - Homepage: https://revisedesk.vercel.app/
+- About and comparison: https://revisedesk.vercel.app/about.html
+- Downloads: https://revisedesk.vercel.app/download.html
 - Privacy Policy: https://revisedesk.vercel.app/privacy.html
 - Terms of Use: https://revisedesk.vercel.app/terms.html
 
