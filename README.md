@@ -40,12 +40,12 @@ Every round saves its best score (or win count for Tic-Tac-Toe) and rounds playe
 
 | File | Platform | What it is |
 | --- | --- | --- |
-| `downloads/ReviseDesk-1.12.0.apk` | Android 6.0+ | Real native Android WebView app (`com.armanchhatwani.revisedesk`) in its own app window with back navigation, offline retry page, file chooser, camera/microphone permissions and user-agent tag `ReviseDeskAndroid/1.12.0` |
-| `downloads/ReviseDesk-1.12.0-windows.exe` | Windows 10/11 x64 | Real native Win32 C++ desktop app hosting WebView2 directly. Single portable EXE with its own window, menu bar, navigation shortcuts, trusted-origin permissions, download handling and offline fallback; embeds `WebView2Loader.dll`. Uses the preinstalled WebView2 Runtime |
-| `downloads/revise-desk_1.12.0_amd64.deb` | Debian/Ubuntu amd64 | Real native GTK 3 + WebKit2GTK desktop app (`revisedesk` package) with its own header bar, back/forward/home/reload controls, keyboard shortcuts, downloads to `~/Downloads`, offline page, desktop entry and icons. Does not need Chrome or Firefox |
+| `downloads/ReviseDesk-1.13.0.apk` | Android 6.0+ | Real native Android app (`com.armanchhatwani.revisedesk`, versionCode `1130`, targetSdk 34). The study desk is bundled in the APK and served locally inside the app, so it opens in its own window with no website or address bar. Includes back navigation, file chooser, camera/microphone permissions, loopback Google sign-in callback and `revisedesk://auth-callback` fallback, offline study features, and user-agent tag `ReviseDeskAndroid/1.13.0` |
+| `downloads/ReviseDesk-1.13.0-windows.exe` | Windows 10/11 x64 | Real native Win32 C++ desktop app hosting WebView2 directly. The study desk is embedded in a single portable EXE, unpacked to `%LOCALAPPDATA%\ReviseDesk\www-1.13.0` and served from `127.0.0.1`; includes `WebView2Loader.dll`, File/Help menu, single-instance lock, trusted-origin media permissions, loopback Google sign-in callback, external links/downloads in the default browser and offline study features. Uses the preinstalled WebView2 Runtime |
+| `downloads/revise-desk_1.13.0_amd64.deb` | Debian/Ubuntu amd64 | Real native GTK 3 + WebKit2GTK desktop app (`revisedesk` package) that installs `/usr/bin/revisedesk` plus the bundled study desk in `/usr/share/revisedesk/www`. Own window with a clean header menu, loopback Google sign-in callback, external links/downloads in the default browser, desktop entry and icons. Does not need Chrome or Firefox |
 | `downloads/SHA256SUMS.txt` | All | SHA-256 checksums; run `sha256sum -c SHA256SUMS.txt` inside `downloads/` |
 
-All three apps load the live site (`https://revisedesk.vercel.app/`), so online features and updates stay in sync. They are real native applications, not browser shortcuts or PWA launchers. The APK and EXE are not distributed through an app store, so Android and Windows show a standard warning when installing. The Android signing key is kept outside this repository (`~/.android/revisedesk.keystore`); keep it safe so future APK updates can be signed with the same key.
+All three apps bundle the study desk inside the app instead of loading the live website in a webview shell. Online features — chat accounts and sync, Google sign-in, and file downloads — connect securely over HTTPS to `https://revisedesk.vercel.app/` (CORS-enabled API endpoints). Google sign-in opens `native-auth.html` in the system browser and returns the Google credential to the app through a loopback callback (`http://127.0.0.1:<port>/native-auth-callback`) or, as an Android fallback, the `revisedesk://auth-callback` deep link. The apps are built from source with GTK 3/WebKit2GTK, Win32 + WebView2 and the Android SDK toolchains. The APK and EXE are not distributed through an app store, so Android and Windows show a standard warning when installing. The Android signing key is kept outside this repository (`~/.android/revisedesk.keystore`); keep it safe so future APK updates can be signed with the same key.
 
 The **About** page includes the feature comparison table (`about.html#compare`) comparing Revise Desk with WhatsApp and Telegram.
 
@@ -190,6 +190,8 @@ What is a noun?
 | File | Purpose |
 | --- | --- |
 | `index.html`, `styles.css`, `app.js` | The app shell and screens |
+| `native.js`, `native-auth.html`, `native-auth.js` | Native app bridge (absolute API base, download-link rewriting, external links, service-worker guards) and the system-browser Google sign-in return page |
+| `api/cors.js` | CORS preflight and headers so the bundled native apps can call `/api/*` |
 | `tutor.js` | Built-in tutor engine: search, ranking, maths solver, fallbacks |
 | `tutor-math.js` | Exact maths engine: fractions, equations, systems, inequalities, algebra, calculus, counting |
 | `tutor-kb.js`, `tutor-concepts.js` | The question-and-answer bank |

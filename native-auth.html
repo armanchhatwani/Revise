@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Sign in with Google – Revise Desk</title>
+  <meta name="robots" content="noindex, nofollow">
+  <meta name="theme-color" content="#16382c">
+  <link rel="icon" type="image/svg+xml" href="/icon.svg">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap">
+  <style>
+    :root { color-scheme: light; }
+    * { box-sizing: border-box; }
+    html, body { min-height: 100%; margin: 0; }
+    body {
+      font-family: Inter, system-ui, -apple-system, "Segoe UI", sans-serif;
+      background: radial-gradient(circle at 15% 10%, #dcebdc 0, transparent 42%), #f3f6ef;
+      color: #13231b;
+      display: grid;
+      place-items: center;
+      padding: 28px 18px;
+    }
+    .shell { width: 100%; max-width: 430px; }
+    .brand { display: flex; align-items: center; justify-content: center; gap: 10px; margin-bottom: 18px; font-weight: 700; font-size: 1.1rem; color: #16382c; }
+    .brand img { width: 38px; height: 38px; border-radius: 11px; box-shadow: 0 8px 22px rgba(22, 56, 44, .18); }
+    .card {
+      background: #fff; border: 1px solid #e1e9df; border-radius: 20px; padding: 30px 26px 26px;
+      box-shadow: 0 21px 54px rgba(22, 56, 44, .12); text-align: center;
+    }
+    h1 { margin: 0 0 8px; font-size: 1.35rem; letter-spacing: -.01em; }
+    p { margin: 0 0 18px; color: #53665c; line-height: 1.55; font-size: .95rem; }
+    #googleBtn { min-height: 48px; display: flex; align-items: center; justify-content: center; margin: 4px 0 10px; }
+    .status { min-height: 22px; margin: 12px 0 0; font-size: .86rem; color: #5d7166; }
+    .status.error { color: #a23232; font-weight: 600; }
+    .status.ok { color: #1b7a52; font-weight: 700; }
+    .note { margin-top: 18px; font-size: .8rem; color: #76877e; line-height: 1.5; }
+    .back { display: inline-block; margin-top: 14px; color: #1b7a52; font-weight: 600; text-decoration: none; font-size: .9rem; }
+    .back:hover { text-decoration: underline; }
+    .spinner {
+      width: 22px; height: 22px; border-radius: 50%; border: 3px solid #d7e5db; border-top-color: #1b7a52;
+      animation: spin .9s linear infinite; margin: 8px auto;
+    }
+    @keyframes spin { to { transform: rotate(360deg); } }
+    @media (prefers-reduced-motion: reduce) { .spinner { animation: none; } }
+  </style>
+</head>
+<body>
+  <main class="shell">
+    <div class="brand">
+      <img src="icon-512.png" alt="">
+      <span>Revise Desk</span>
+    </div>
+    <section class="card" aria-labelledby="authTitle">
+      <h1 id="authTitle">Continue with Google</h1>
+      <p>Sign in with your Google account to return to the Revise Desk app. This browser tab can be closed afterwards.</p>
+      <div id="googleBtn" aria-live="polite"><div class="spinner" role="status" aria-label="Loading Google sign-in"></div></div>
+      <p id="authStatus" class="status" role="status"></p>
+      <p class="note">Revise Desk only receives your Google name and email to recognise your chat account. Your password is never shared with the app.</p>
+      <a class="back" href="/">Open Revise Desk website</a>
+    </section>
+  </main>
+  <script src="native-auth.js" defer></script>
+</body>
+</html>

@@ -160,7 +160,7 @@ const NOTIFY = (() => {
       silent: false, requireInteraction: !!opts.requireInteraction
     };
     if (opts.tag) { options.tag = opts.tag; options.renotify = true; }
-    if ("serviceWorker" in navigator) {
+    if (!window.__REVISEDESK_NATIVE__ && "serviceWorker" in navigator) {
       try {
         const reg = await Promise.race([
           navigator.serviceWorker.ready,
@@ -273,7 +273,8 @@ window.addEventListener("hashchange", route);
 
 /* ---------- AI (served by this site's /api/ai function) ---------- */
 const ai = { status: "pending" };
-const API = "/api/ai";
+const API_BASE = window.__REVISEDESK_API_BASE__ || "";
+const API = API_BASE + "/api/ai";
 function aiError(e) {
   const c = e && e.code;
   if (c === "rate_limited") return "Too many requests. Wait a minute and try again.";
@@ -1625,7 +1626,7 @@ function init() {
 }
 init();
 
-if ("serviceWorker" in navigator && (location.protocol === "https:" || ["localhost", "127.0.0.1", "[::1]", "::1"].includes(location.hostname))) {
+if (!window.__REVISEDESK_NATIVE__ && "serviceWorker" in navigator && (location.protocol === "https:" || ["localhost", "127.0.0.1", "[::1]", "::1"].includes(location.hostname))) {
   window.addEventListener("load", () => {
     navigator.serviceWorker.register("sw.js", { updateViaCache: "none" })
       .then(reg => reg.update()).catch(() => {});

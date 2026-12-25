@@ -839,6 +839,7 @@ A.signals = async (b, me, res) => {
 /* ---------- entry ---------- */
 module.exports = async function handler(req, res) {
   res.setHeader("Cache-Control", "no-store");
+  if (require("./cors.js")(req, res)) return;
   if (req.method === "GET") {
     const id = googleClientId();
     return res.status(configured() ? 200 : 503).json({

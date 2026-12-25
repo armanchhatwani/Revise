@@ -110,7 +110,7 @@ async function quiz(b, lang, res) {
 }
 
 /* ---------- web search fallback (works without Gemini) ---------- */
-const SEARCH_UA = "Revise Desk/1.12.0 (student study tutor; +https://revisedesk.vercel.app)";
+const SEARCH_UA = "Revise Desk/1.13.0 (student study tutor; +https://revisedesk.vercel.app)";
 const STOP = new Set(("a an the and or but if then than that this these those is are was were be been being am do does did " +
   "have has had of in on at to for from by with about into over after before under again further then once here there " +
   "all any both each few more most other some such no nor not only own same so too very can will just should now who " +
@@ -337,6 +337,7 @@ async function webSearch(b, lang, res) {
 
 module.exports = async function handler(req, res) {
   res.setHeader("Cache-Control", "no-store");
+  if (require("./cors.js")(req, res)) return;
   if (req.method === "GET") {
     if (!KEY) return res.status(503).json({ ok: false, error: "not_configured" });
     return res.status(200).json({ ok: true });

@@ -9,6 +9,7 @@
 const crypto = require("crypto");
 const STORE = require("./store.js");
 const CHAT = require("./chat.js");
+const CORS = require("./cors.js");
 
 const MAX = 3 * 1024 * 1024;
 const FILE_TTL = 30 * 86400;
@@ -48,6 +49,7 @@ function mimeFor(name, type) {
 
 module.exports = async function handler(req, res) {
   res.setHeader("Cache-Control", "no-store");
+  if (CORS(req, res)) return;
   if (req.method === "GET") return res.status(200).json({ ok: ready() });
   if (req.method !== "POST") { res.setHeader("Allow", "GET, POST"); return fail(res, 405, "bad_request"); }
   if (!ready()) return fail(res, 503, "upload_not_configured");

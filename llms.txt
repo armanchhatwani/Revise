@@ -24,8 +24,11 @@ It can also search the web when it cannot confidently answer a question.
 
 ## Platform
 
-Revise Desk works in a web browser and as real native apps: an Android WebView app,
-a Windows Win32/WebView2 desktop app and a Linux GTK 3/WebKit2GTK desktop app.
+Revise Desk works in a web browser and as real native apps that bundle the study
+desk inside the app itself: an Android app (APK) hosted in a local WebView, a
+Windows Win32/WebView2 desktop app embedded in one portable EXE, and a Linux
+GTK 3/WebKit2GTK desktop app packaged as a DEB. Online features such as chat and
+Google sign-in connect securely to https://revisedesk.vercel.app/.
 It is built with HTML, CSS, JavaScript, and a Node.js server for optional features.
 
 ## Important Pages

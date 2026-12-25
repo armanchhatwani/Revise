@@ -3,10 +3,12 @@
    Blob store is connected. URLs contain a random 128-bit id and are public,
    like the Blob URLs they replace. */
 const STORE = require("./store.js");
+const CORS = require("./cors.js");
 
 const notFound = res => { res.status(404).json({ error: "not_found" }); };
 
 module.exports = async function handler(req, res) {
+  if (CORS(req, res)) return;
   if (req.method !== "GET" && req.method !== "HEAD") {
     res.setHeader("Allow", "GET, HEAD");
     return res.status(405).json({ error: "bad_request" });

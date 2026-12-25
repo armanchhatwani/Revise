@@ -2,7 +2,8 @@
 /* Revise Desk chat: sign in, direct messages, group chats, media and calls.
    Talks to /api/chat (messages and WebRTC signalling) and /api/upload (Vercel Blob). */
 (function () {
-  const API = "/api/chat", UPLOAD = "/api/upload", TOKEN_KEY = "padhai-chat-v1", SEEN_KEY = "padhai-chat-seen-v1", PUSH_KEY = "padhai-push-key-v1", GUEST_KEY = "padhai-chat-guest-v1", HIDDEN_KEY = "padhai-chat-hidden-v1", PREFS_KEY = "padhai-chat-prefs-v1";
+  const API_BASE = window.__REVISEDESK_API_BASE__ || "";
+  const API = API_BASE + "/api/chat", UPLOAD = API_BASE + "/api/upload", TOKEN_KEY = "padhai-chat-v1", SEEN_KEY = "padhai-chat-seen-v1", PUSH_KEY = "padhai-push-key-v1", GUEST_KEY = "padhai-chat-guest-v1", HIDDEN_KEY = "padhai-chat-hidden-v1", PREFS_KEY = "padhai-chat-prefs-v1";
   const MAX_FILE = 3 * 1024 * 1024, MAX_VOICE_MS = 2 * 60 * 1000, TYPING_TTL = 8000;
   const NAME_RE = /^[a-z0-9_]{3,20}$/;
   const KIND_LABEL = { image: "📷 Photo", video: "🎬 Video", audio: "🎤 Voice message", file: "📎 File", poll: "📊 Poll" };
@@ -328,7 +329,7 @@
     return Uint8Array.from(raw, c => c.charCodeAt(0));
   };
   async function pushRegistration() {
-    if (!("serviceWorker" in navigator) || !("PushManager" in window)) return null;
+    if (window.__REVISEDESK_NATIVE__ || !("serviceWorker" in navigator) || !("PushManager" in window)) return null;
     try {
       /* Never leave the Enable alerts button stuck if service-worker
          registration failed (a common iOS Safari case before install). */
@@ -443,7 +444,8 @@
   }
 
   /* ---------- actions ---------- */
-  let googleScript = null, googleInitFor = "", authBusy = false;
+  let googleScript = null, googleInitFor = "", authBusy = false, nativeAuthPending = null;
+  const isNativeApp = () => !!window.__REVISEDESK_NATIVE__;
   function loadGoogle() {
     if (window.google && window.google.accounts && window.google.accounts.id) return Promise.resolve(true);
     if (googleScript) return googleScript;
@@ -466,7 +468,50 @@
     catch (er) { say(er); }
     finally { authBusy = false; }
   }
+  function onNativeAuth(payload) {
+    const p = payload || {};
+    const credential = p.credential;
+    if (!credential) { toast("Google sign-in was cancelled."); return; }
+    if (nativeAuthPending && p.requestId && nativeAuthPending.id && p.requestId !== nativeAuthPending.id) return;
+    if (nativeAuthPending) { clearTimeout(nativeAuthPending.timer); nativeAuthPending = null; }
+    onGoogleCredential({ credential });
+  }
+  window.__revisedeskNativeAuth = onNativeAuth;
+  (function drainNativeAuthQueue() {
+    const q = window.__revisedeskAuthQueue__;
+    if (Array.isArray(q) && q.length) {
+      const items = q.splice(0, q.length);
+      setTimeout(() => items.forEach(onNativeAuth), 0);
+    }
+  })();
+  function startNativeGoogleAuth() {
+    if (authBusy || C.token) return;
+    if (!C.googleClientId) { toast(ERR.google_not_configured); return; }
+    if (typeof window.__REVISEDESK_MAKE_AUTH_URL__ !== "function" || typeof window.__REVISEDESK_OPEN_AUTH__ !== "function") {
+      toast(ERR.google_failed);
+      return;
+    }
+    const req = window.__REVISEDESK_MAKE_AUTH_URL__();
+    if (!req || !req.url || !req.requestId) { toast(ERR.google_failed); return; }
+    if (nativeAuthPending) { clearTimeout(nativeAuthPending.timer); nativeAuthPending = null; }
+    nativeAuthPending = {
+      id: req.requestId,
+      timer: setTimeout(() => {
+        if (nativeAuthPending && nativeAuthPending.id === req.requestId) {
+          nativeAuthPending = null;
+          toast("Google sign-in timed out. Try again.");
+        }
+      }, 10 * 60 * 1000)
+    };
+    toast("Opening Google sign-in in your browser…");
+    if (!window.__REVISEDESK_OPEN_AUTH__(req.url, req.requestId)) {
+      clearTimeout(nativeAuthPending.timer);
+      nativeAuthPending = null;
+      toast(ERR.google_failed);
+    }
+  }
   async function mountGoogleButton() {
+    if (isNativeApp()) return;
     const el = $("#googleBtn"); if (!el || !C.googleClientId) return;
     const loaded = await loadGoogle();
     if (!$("#googleBtn") || C.token) return;
@@ -492,6 +537,11 @@
   }
   function authDivider() { return h("div", { class: "auth-or", role: "separator" }, h("span", {}, "or")); }
   function googleAuth() {
+    if (isNativeApp()) {
+      const action = C.googleClientId ? startNativeGoogleAuth : () => toast(ERR.google_not_configured);
+      return h("button", { class: "btn ghost google-btn native-google-btn", type: "button", id: C.googleClientId ? "googleBtn" : null, onclick: action },
+        h("span", { class: "gmark", "aria-hidden": "true" }, "G"), "Continue with Google");
+    }
     if (C.googleClientId) return h("div", { class: "google-btn-wrap", id: "googleBtn" });
     return h("button", { class: "btn ghost google-btn", type: "button", onclick: () => toast(ERR.google_not_configured) },
       h("span", { class: "gmark", "aria-hidden": "true" }, "G"), "Continue with Google");
@@ -567,7 +617,11 @@
   const safeBlob = u => {
     try {
       const x = new URL(String(u), location.href);
-      if (x.origin === location.origin && x.pathname === "/api/file" && /^[a-f0-9]{32}$/.test(x.searchParams.get("id") || "")) return x.pathname + x.search;
+      if (x.pathname === "/api/file" && /^[a-f0-9]{32}$/.test(x.searchParams.get("id") || "")) {
+        const base = window.__REVISEDESK_API_BASE__ || "";
+        if (base && x.origin !== location.origin) return x.origin === new URL(base).origin ? base + x.pathname + x.search : "";
+        if (x.origin === location.origin) return base ? base + x.pathname + x.search : x.pathname + x.search;
+      }
       return x.protocol === "https:" && x.hostname.endsWith(".public.blob.vercel-storage.com") && x.pathname.startsWith("/chat/") ? x.href : "";
     } catch (e) { return ""; }
   };
@@ -1218,7 +1272,7 @@
     clearInterval(CALL.pushT); CALL.pushT = null;
   }
   async function clearCallNotification(callId) {
-    if (!callId || !("serviceWorker" in navigator)) return;
+    if (!callId || window.__REVISEDESK_NATIVE__ || !("serviceWorker" in navigator)) return;
     try {
       const reg = await pushRegistration();
       if (!reg || !reg.getNotifications) return;
@@ -2123,7 +2177,7 @@
     openPendingRoom();
     pollSignals();
   }
-  if ("serviceWorker" in navigator) {
+  if (!window.__REVISEDESK_NATIVE__ && "serviceWorker" in navigator) {
     navigator.serviceWorker.addEventListener("message", e => {
       const data = e.data || {};
       if (data.type === "neo-push" || data.type === "revise-push") { handlePushMessage(data.payload || {}); return; }

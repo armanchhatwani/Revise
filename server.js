@@ -49,7 +49,8 @@ const MIME = {
 };
 /* Only these files are public. Server code, config and API handlers stay private. */
 const PUBLIC = new Set([
-  "index.html", "styles.css", "app.js", "bank.js", "chat.js",
+  "index.html", "styles.css", "app.js", "bank.js", "chat.js", "native.js",
+  "native-auth.html", "native-auth.js", "about.html", "download.html",
   "facts1.js", "facts2.js", "facts3.js", "tutor-kb.js", "tutor-concepts.js",
   "tutor-extra.js", "tutor-math.js", "tutor.js", "sw.js", "manifest.webmanifest",
   "icon.svg", "icon-192.png", "icon-512.png", "apple-touch-icon.png", "alert.wav",
@@ -60,7 +61,7 @@ const SECURITY = {
   "X-Frame-Options": "DENY",
   "Referrer-Policy": "strict-origin-when-cross-origin",
   "Permissions-Policy": "camera=(self), microphone=(self), geolocation=()",
-  "Content-Security-Policy": "default-src 'self'; script-src 'self' https://accounts.google.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com; font-src https://fonts.gstatic.com; img-src 'self' data: blob: https://*.public.blob.vercel-storage.com; media-src 'self' blob: https://*.public.blob.vercel-storage.com; connect-src 'self' https://accounts.google.com; manifest-src 'self'; worker-src 'self'; frame-src https://accounts.google.com; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
+  "Content-Security-Policy": "default-src 'self'; script-src 'self' https://accounts.google.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com; font-src https://fonts.gstatic.com; img-src 'self' data: blob: https://*.public.blob.vercel-storage.com; media-src 'self' blob: https://*.public.blob.vercel-storage.com; connect-src 'self' https://accounts.google.com https://revisedesk.vercel.app; manifest-src 'self'; worker-src 'self'; frame-src https://accounts.google.com; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
 };
 
 function readBody(req) {
