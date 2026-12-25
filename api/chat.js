@@ -130,11 +130,14 @@ const dmId = (a, b) => "d_" + [a, b].sort().join("~");
 const otherOf = (id, me) => id.slice(2).split("~").find(x => x !== me) || me;
 const parse = s => { try { return JSON.parse(s); } catch (e) { return null; } };
 const MAX_ROOMS = 60;
-const KINDS = new Set(["text", "image", "video", "audio", "file"]);
-const KIND_LABEL = { image: "📷 Photo", video: "🎬 Video", audio: "🎤 Voice message", file: "📎 File" };
+const KINDS = new Set(["text", "image", "video", "audio", "file", "poll"]);
+const KIND_LABEL = { image: "📷 Photo", video: "🎬 Video", audio: "🎤 Voice message", file: "📎 File", poll: "📊 Poll" };
+const REACTIONS = new Set(["👍", "❤️", "😂", "😮", "😢", "🙏", "🔥", "🎉", "👀", "💯", "✅", "🙌"]);
 function previewOf(m) {
   if (!m) return "";
   if (m.deleted) return "Message deleted";
+  if (m.kind === "poll") return "📊 " + String((m.poll && m.poll.q) || "Poll");
+  if (m.sticker) return "Sticker " + String(m.t || "");
   if (m.kind && m.kind !== "text") return (KIND_LABEL[m.kind] || "📎 File") + (m.t ? ": " + m.t : "");
   return String(m.t || "");
 }
@@ -321,6 +324,7 @@ A.saveProfile = async (b, me, res) => {
 };
 
 A.rooms = async (b, me, res) => {
+  try { await STORE.touchPresence(me, Date.now()); } catch (e) {}
   return res.status(200).json({ rooms: await STORE.roomList(me) });
 };
 
@@ -529,13 +533,32 @@ A.pushTest = async (b, me, res) => {
   return res.status(200).json({ ok: true, sent, devices: subs.length });
 };
 
+async function notifyNewMessage(roomId, msg, me) {
+  try {
+    const room = await STORE.getRoom(roomId);
+    if (!room) return;
+    const sender = await STORE.getUser(me);
+    const senderName = (publicProfile(sender) || { display: me }).display || me;
+    const preview = previewOf(msg).slice(0, 160);
+    const group = room.type === "group";
+    await PUSH.notifyUsers((room.members || []).filter(x => x !== me), {
+      title: group ? (room.name || "Group") : "@" + me,
+      body: group ? senderName + ": " + preview : preview,
+      tag: "room-" + roomId,
+      room: roomId,
+      ts: msg.ts
+    });
+  } catch (e) {}
+}
+
 A.send = async (b, me, res) => {
   if (!(await isMember(b.room, me))) return fail(res, 403, "not_member");
   const kind = KINDS.has(b.kind) ? b.kind : "text";
   const t = String(b.text == null ? "" : b.text).replace(/\r/g, "").replace(/\n{3,}/g, "\n\n").trim().slice(0, 1000);
+  const isPoll = kind === "poll";
   if (kind === "text" && !t) return fail(res, 400, "empty");
   let att = null;
-  if (kind !== "text") {
+  if (kind !== "text" && !isPoll) {
     if (!isBlob(b.url) && !isFile(b.url)) return fail(res, 400, "bad_attachment");
     att = {
       url: String(b.url),
@@ -545,27 +568,143 @@ A.send = async (b, me, res) => {
       dur: Math.min(Math.max(Number(b.dur) || 0, 0), 15 * 60 * 1000)
     };
   }
+  let poll = null;
+  if (isPoll) {
+    const raw = b.poll && typeof b.poll === "object" ? b.poll : {};
+    const q = clip(raw.q, 120);
+    if (q.length < 2) return fail(res, 400, "bad_poll");
+    const src = Array.isArray(raw.opts) ? raw.opts : [];
+    const seen = new Set();
+    const opts = [];
+    for (const o of src) {
+      const label = clip(o, 80);
+      if (label.length < 1 || seen.has(label.toLowerCase())) continue;
+      if (opts.length >= 10) break;
+      seen.add(label.toLowerCase());
+      opts.push({ t: label, votes: [] });
+    }
+    if (opts.length < 2) return fail(res, 400, "bad_poll");
+    poll = { q, opts };
+  }
   if (await limit("rl:msg:" + me, 30, 60)) return fail(res, 429, "rate_limited");
   const draft = { u: me, t, ts: Date.now() };
-  if (kind !== "text") { draft.kind = kind; Object.assign(draft, att); }
+  if (kind !== "text") draft.kind = kind;
+  if (att) Object.assign(draft, att);
+  if (poll) draft.poll = poll;
+  if (kind === "text" && !isPoll && b.sticker === true && t) draft.sticker = true;
+  if (kind === "text" && b.replyTo && typeof b.replyTo === "object") {
+    const r = b.replyTo;
+    const rs = Math.max(0, Number(r.s) || 0);
+    const ru = clip(r.u, 20).toLowerCase();
+    const rt = clip(r.t, 160);
+    if (rs && NAME.test(ru)) draft.replyTo = { s: rs, u: ru, t: rt };
+  }
   const msg = await STORE.addMessage(b.room, draft);
-  try {
-    const room = await STORE.getRoom(b.room);
-    if (room) {
-      const sender = await STORE.getUser(me);
-      const senderName = (publicProfile(sender) || { display: me }).display || me;
-      const preview = previewOf(msg).slice(0, 160);
-      const group = room.type === "group";
-      await PUSH.notifyUsers((room.members || []).filter(x => x !== me), {
-        title: group ? (room.name || "Group") : "@" + me,
-        body: group ? senderName + ": " + preview : preview,
-        tag: "room-" + b.room,
-        room: b.room,
-        ts: msg.ts
-      });
-    }
-  } catch (e) {}
+  await notifyNewMessage(b.room, msg, me);
   return res.status(200).json({ msg });
+};
+
+A.react = async (b, me, res) => {
+  if (!(await isMember(b.room, me))) return fail(res, 403, "not_member");
+  const s = Math.max(0, Number(b.s) || 0);
+  const emoji = String(b.emoji || "");
+  if (!s) return fail(res, 400, "bad_message");
+  if (!REACTIONS.has(emoji)) return fail(res, 400, "bad_reaction");
+  if (await limit("rl:react:" + me, 120, 60)) return fail(res, 429, "rate_limited");
+  const found = await STORE.findMessage(b.room, s);
+  if (!found || !found.msg) return fail(res, 404, "not_found");
+  if (found.msg.deleted) return fail(res, 400, "deleted");
+  const cur = Object.assign({}, found.msg.reactions || {});
+  const list = Array.isArray(cur[emoji]) ? cur[emoji].slice() : [];
+  const at = list.indexOf(me);
+  if (at >= 0) list.splice(at, 1); else list.push(me);
+  if (list.length) cur[emoji] = list; else delete cur[emoji];
+  const msg = Object.assign({}, found.msg, { reactions: cur });
+  await STORE.putMessage(b.room, found, msg);
+  await STORE.addEvent(b.room, { type: "react", s, msg, ts: Date.now() });
+  return res.status(200).json({ ok: true, msg });
+};
+
+A.vote = async (b, me, res) => {
+  if (!(await isMember(b.room, me))) return fail(res, 403, "not_member");
+  const s = Math.max(0, Number(b.s) || 0);
+  const idx = Number(b.idx);
+  if (!s || !Number.isInteger(idx) || idx < 0) return fail(res, 400, "bad_message");
+  if (await limit("rl:vote:" + me, 120, 60)) return fail(res, 429, "rate_limited");
+  const found = await STORE.findMessage(b.room, s);
+  if (!found || !found.msg) return fail(res, 404, "not_found");
+  if (found.msg.deleted) return fail(res, 400, "deleted");
+  const p = found.msg.poll;
+  if (!p || !Array.isArray(p.opts) || idx >= p.opts.length) return fail(res, 400, "bad_poll");
+  const had = (p.opts[idx].votes || []).includes(me);
+  const opts = p.opts.map((o, i) => {
+    const votes = (o.votes || []).filter(x => x !== me);
+    if (i === idx && !had) votes.push(me);
+    return { t: o.t, votes };
+  });
+  const msg = Object.assign({}, found.msg, { poll: { q: p.q, opts } });
+  await STORE.putMessage(b.room, found, msg);
+  await STORE.addEvent(b.room, { type: "vote", s, msg, ts: Date.now() });
+  return res.status(200).json({ ok: true, msg });
+};
+
+A.pin = async (b, me, res) => {
+  if (!(await isMember(b.room, me))) return fail(res, 403, "not_member");
+  const s = Math.max(0, Number(b.s) || 0);
+  if (!s) return fail(res, 400, "bad_message");
+  if (await limit("rl:pin:" + me, 40, 60)) return fail(res, 429, "rate_limited");
+  const found = await STORE.findMessage(b.room, s);
+  if (!found || !found.msg) return fail(res, 404, "not_found");
+  if (found.msg.deleted) return fail(res, 400, "deleted");
+  const pins = await STORE.togglePin(b.room, me, found.msg);
+  return res.status(200).json({ ok: true, pins });
+};
+
+A.forward = async (b, me, res) => {
+  const fromRoom = String(b.room || ""), toRoom = String(b.to || "");
+  if (!(await isMember(fromRoom, me)) || !(await isMember(toRoom, me))) return fail(res, 403, "not_member");
+  const s = Math.max(0, Number(b.s) || 0);
+  if (!s) return fail(res, 400, "bad_message");
+  if (await limit("rl:fwd:" + me, 40, 60)) return fail(res, 429, "rate_limited");
+  const found = await STORE.findMessage(fromRoom, s);
+  if (!found || !found.msg) return fail(res, 404, "not_found");
+  const src = found.msg;
+  if (src.deleted) return fail(res, 400, "deleted");
+  const draft = { u: me, t: String(src.t || "").slice(0, 1000), ts: Date.now(), fwd: src.u };
+  if (src.kind && src.kind !== "text") {
+    draft.kind = src.kind;
+    for (const k of ["url", "name", "mime", "size", "dur"]) if (src[k] != null) draft[k] = src[k];
+  }
+  if (src.poll) draft.poll = { q: src.poll.q, opts: (src.poll.opts || []).map(o => ({ t: o.t, votes: [] })) };
+  if (src.sticker) draft.sticker = true;
+  const msg = await STORE.addMessage(toRoom, draft);
+  await notifyNewMessage(toRoom, msg, me);
+  return res.status(200).json({ msg });
+};
+
+A.read = async (b, me, res) => {
+  if (!(await isMember(b.room, me))) return fail(res, 403, "not_member");
+  const s = Math.max(0, Number(b.s) || 0);
+  if (!s) return fail(res, 400, "bad_message");
+  if (await limit("rl:read:" + me, 120, 60)) return fail(res, 429, "rate_limited");
+  const read = await STORE.markRead(b.room, me, s);
+  return res.status(200).json({ ok: true, read });
+};
+
+A.typing = async (b, me, res) => {
+  if (!(await isMember(b.room, me))) return fail(res, 403, "not_member");
+  if (await limit("rl:typing:" + me, 100, 60)) return fail(res, 429, "rate_limited");
+  await STORE.setTyping(b.room, me, b.on === true);
+  return res.status(200).json({ ok: true });
+};
+
+A.search = async (b, me, res) => {
+  if (!(await isMember(b.room, me))) return fail(res, 403, "not_member");
+  if (await limit("rl:search:" + me, 60, 60)) return fail(res, 429, "rate_limited");
+  const q = clip(b.q, 60);
+  if (!q) return res.status(200).json({ msgs: [] });
+  const msgs = await STORE.searchMessages(String(b.room || ""), q, 40);
+  return res.status(200).json({ msgs });
 };
 
 A.edit = async (b, me, res) => {
@@ -607,6 +746,7 @@ A.poll = async (b, me, res) => {
   const sinceEv = Math.max(0, Number(b.sinceEv) || 0);
   const data = await STORE.pollRoom(String(b.room || ""), me, since, sinceEv);
   if (!data) return fail(res, 403, "not_member");
+  try { await STORE.touchPresence(me, Date.now()); } catch (e) {}
   return res.status(200).json(data);
 };
 

@@ -200,7 +200,7 @@ const LS = "padhai-desk-v1";
 const blank = () => ({
   v: 1, updatedAt: 0, xp: 0, goal: 30, lang: "Hinglish", focusMin: 25, lastSubject: "",
   subjects: ["Maths", "Science", "English", "Social Science", "Physics", "Chemistry", "Biology", "Coding"],
-  sessions: [], tasks: [], quizzes: [], quizXp: {}, gameBest: 0, gamePlays: 0, gameXp: {}, badges: {}, tasksDone: 0, seeded: false
+  sessions: [], tasks: [], quizzes: [], quizXp: {}, gameBest: 0, gamePlays: 0, gameXp: {}, gameScores: {}, gameWins: {}, gameFlags: {}, badges: {}, tasksDone: 0, seeded: false
 });
 let S = blank();
 try { const raw = localStorage.getItem(LS); if (raw) S = Object.assign(blank(), JSON.parse(raw)); } catch (e) {}
@@ -247,7 +247,9 @@ const BADGES = [
   { id: "s7", name: "Week warrior", desc: "7-day streak", test: () => bestStreak() >= 7 },
   { id: "h10", name: "Ten hours", desc: "10 hours of focus in total", test: () => totalMin() >= 600 },
   { id: "ace", name: "Quiz ace", desc: "Full marks on a 5-question quiz", test: () => S.quizzes.some(q => q.total >= 5 && q.score === q.total) },
-  { id: "blitz", name: "Brain blitz", desc: "Score 10+ in Brain Blitz", test: () => (Number(S.gameBest) || 0) >= 10 },
+  { id: "gamer", name: "Game on", desc: "Finish 5 game rounds", test: () => (Number(S.gamePlays) || 0) >= 5 },
+  { id: "champ", name: "Arcade champ", desc: "Score 500+ in 2048 or Snake", test: () => Math.max(Number(S.gameScores && S.gameScores["2048"]) || 0, Number(S.gameScores && S.gameScores.snake) || 0) >= 500 },
+  { id: "tile2048", name: "2048 club", desc: "Reach the 2048 tile", test: () => !!(S.gameFlags && S.gameFlags["2048win"]) },
   { id: "t10", name: "Task finisher", desc: "Complete 10 tasks", test: () => S.tasksDone >= 10 }
 ];
 function checkBadges() {
@@ -899,232 +901,572 @@ function next() {
 }
 
 /* ---------- games ---------- */
-const GAME_SECONDS = 60, GAME_XP_CAP = 50;
+const GAME_XP_CAP = 50, GAME_2048_GOAL = 2048;
+const GAMES = [
+  { id: "2048", name: "2048", icon: "🔢", tag: "Number puzzle", lead: "Slide tiles, merge matching numbers and build your way up to the 2048 tile.", unit: "best score",
+    how: ["Use the arrow keys, WASD, a swipe or the pad to slide every tile.", "Two equal tiles merge into one and add their value to your score.", "The round ends when you reach 2048 or the board has no moves left."] },
+  { id: "snake", name: "Snake", icon: "🐍", tag: "Arcade classic", lead: "Guide the snake to apples, grow longer and steer clear of the walls and your own tail.", unit: "best score",
+    how: ["Use the arrow keys, WASD, a swipe or the pad to turn.", "Each apple adds 10 points and makes the snake longer and faster.", "The round ends if you hit a wall or your own tail."] },
+  { id: "memory", name: "Memory Match", icon: "🃏", tag: "Brain game", lead: "Flip two cards at a time and find all eight matching pairs in as few moves as you can.", unit: "best score",
+    how: ["Tap or click a card to flip it, then turn over a second card.", "A matching pair stays face up; anything else flips back.", "You score more by finishing with fewer moves and in less time."] },
+  { id: "ttt", name: "Tic-Tac-Toe", icon: "⭕", tag: "Board game", lead: "You are X and the bot is O. Line up three in a row before the bot does.", unit: "wins",
+    how: ["Tap an empty square to place your X.", "The bot replies with its best move.", "A win earns the most XP; a draw still earns some."] }
+];
+const MEM_FACES = ["🚀", "🌙", "🪐", "⭐", "🍎", "🎸", "🐬", "🏆"];
+const TTT_LINES = [[0, 1, 2], [3, 4, 5], [6, 7, 8], [0, 3, 6], [1, 4, 7], [2, 5, 8], [0, 4, 8], [2, 4, 6]];
 const GAME = {
-  phase: "idle", running: false, subject: "Mixed", score: 0, answered: 0, combo: 0, bestCombo: 0,
-  pool: [], idx: 0, q: null, locked: false, endAt: 0, tickId: null, nextId: null, reward: 0, newBest: false
+  view: "hub", mode: "idle", id: "", running: false, timerId: null, nextId: null,
+  reward: 0, rawXp: 0, newBest: false, summary: null,
+  g2048: null, snake: null, mem: null, ttt: null
 };
 let gameAudio = null;
-function gameNames() {
-  try { return window.QBANK && window.QBANK.names ? window.QBANK.names() : ["Mixed", "Maths"]; }
-  catch (e) { return ["Mixed", "Maths"]; }
-}
-function gamePool(subject, n) {
-  try { return (window.QBANK && window.QBANK.make(subject, n)) || []; }
-  catch (e) { return []; }
+function ensureGameState() {
+  if (!S.gameScores || typeof S.gameScores !== "object") S.gameScores = {};
+  for (const g of GAMES) S.gameScores[g.id] = Number(S.gameScores[g.id]) || 0;
+  if (!S.gameWins || typeof S.gameWins !== "object") S.gameWins = {};
+  S.gameWins.ttt = Number(S.gameWins.ttt) || 0;
+  if (!S.gameFlags || typeof S.gameFlags !== "object") S.gameFlags = {};
+  if (!S.gameXp || typeof S.gameXp !== "object") S.gameXp = {};
+  S.gamePlays = Number(S.gamePlays) || 0;
 }
 function gameXpToday() { const used = S.gameXp && S.gameXp[dkey(Date.now())]; return Number(used) || 0; }
-function gameBeep(ok) {
+function gameDef(id) { return GAMES.find(g => g.id === id) || null; }
+function gameBest(id) { return Number(S.gameScores && S.gameScores[id]) || 0; }
+function gameBestText(id) {
+  if (id === "ttt") { const w = Number(S.gameWins && S.gameWins.ttt) || 0; return w + " win" + (w === 1 ? "" : "s"); }
+  return "Best " + gameBest(id);
+}
+function gameTone(kind) {
   try {
     const AC = window.AudioContext || window.webkitAudioContext; if (!AC) return;
     if (!gameAudio) gameAudio = new AC();
     if (gameAudio.state === "suspended") gameAudio.resume().catch(() => {});
-    const t = gameAudio.currentTime, o = gameAudio.createOscillator(), g = gameAudio.createGain();
-    o.type = ok ? "triangle" : "sawtooth";
-    o.frequency.setValueAtTime(ok ? 740 : 190, t);
-    if (ok) o.frequency.exponentialRampToValueAtTime(1040, t + 0.1);
-    g.gain.setValueAtTime(0.0001, t);
-    g.gain.exponentialRampToValueAtTime(ok ? 0.08 : 0.05, t + 0.012);
-    g.gain.exponentialRampToValueAtTime(0.0001, t + 0.18);
-    o.connect(g).connect(gameAudio.destination); o.start(t); o.stop(t + 0.22);
+    const play = (freq, start, dur, type, gain) => {
+      const t = gameAudio.currentTime + start, o = gameAudio.createOscillator(), g = gameAudio.createGain();
+      o.type = type || "triangle"; o.frequency.setValueAtTime(freq, t);
+      if (kind === "ok") o.frequency.exponentialRampToValueAtTime(freq * 1.35, t + dur * 0.7);
+      g.gain.setValueAtTime(0.0001, t);
+      g.gain.exponentialRampToValueAtTime(gain || 0.07, t + 0.012);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+      o.connect(g).connect(gameAudio.destination); o.start(t); o.stop(t + dur + 0.03);
+    };
+    if (kind === "ok") play(620, 0, 0.16, "triangle", 0.08);
+    else if (kind === "bad") play(220, 0, 0.22, "sawtooth", 0.05);
+    else if (kind === "win") { play(523, 0, 0.16, "triangle", 0.08); play(659, 0.12, 0.16, "triangle", 0.08); play(784, 0.24, 0.28, "triangle", 0.09); }
+    else play(480, 0, 0.06, "sine", 0.045);
   } catch (e) {}
 }
-function gamePaintHud() {
-  const left = Math.max(0, GAME.endAt - Date.now()), secs = Math.ceil(left / 1000);
-  const bar = $("#gameBar"), time = $("#gameTime"), wrap = $("#gameBarWrap");
-  if (bar) bar.style.width = Math.max(0, Math.min(100, left / (GAME_SECONDS * 1000) * 100)) + "%";
-  if (time) time.textContent = String(secs);
-  if (wrap) wrap.setAttribute("aria-valuenow", String(secs));
+function clearGameTimers() {
+  if (GAME.timerId) { clearInterval(GAME.timerId); clearTimeout(GAME.timerId); GAME.timerId = null; }
+  if (GAME.nextId) { clearTimeout(GAME.nextId); GAME.nextId = null; }
 }
-function gameTick() {
-  if (!GAME.running) return;
-  if (GAME.endAt - Date.now() <= 0) { endGame(); return; }
-  gamePaintHud();
+function resetGameState() {
+  clearGameTimers();
+  GAME.view = "hub"; GAME.mode = "idle"; GAME.id = ""; GAME.running = false;
+  GAME.reward = 0; GAME.rawXp = 0; GAME.newBest = false; GAME.summary = null;
+  GAME.g2048 = null; GAME.snake = null; GAME.mem = null; GAME.ttt = null;
 }
-function focusGameOption() {
-  const first = $("#gameOpts .game-opt");
-  if (first) { try { first.focus({ preventScroll: true }); } catch (e) { first.focus(); } }
-}
-function cancelGame() {
-  const wasPlaying = GAME.phase === "playing" || GAME.running;
-  if (GAME.tickId) clearInterval(GAME.tickId);
-  if (GAME.nextId) clearTimeout(GAME.nextId);
-  GAME.tickId = GAME.nextId = null;
-  GAME.running = false; GAME.locked = false; GAME.q = null;
-  if (GAME.phase === "playing") GAME.phase = "idle";
-  if (wasPlaying) renderGame();
-}
-function backToGameIdle() {
-  if (GAME.tickId) clearInterval(GAME.tickId);
-  if (GAME.nextId) clearTimeout(GAME.nextId);
-  GAME.tickId = GAME.nextId = null;
-  GAME.running = false; GAME.locked = false; GAME.q = null; GAME.phase = "idle";
+function cancelGame() { resetGameState(); }
+function backToGameHub() {
+  resetGameState();
   renderGame();
 }
-function startGame() {
-  if (!window.QBANK) { toast("Questions are still loading. Try again in a moment."); return; }
-  if (GAME.tickId) clearInterval(GAME.tickId);
-  if (GAME.nextId) clearTimeout(GAME.nextId);
-  const names = gameNames(), subject = names.includes(GAME.subject) ? GAME.subject : "Mixed";
-  const pool = gamePool(subject, 80);
-  if (!pool.length) { toast("No questions found for that subject."); return; }
-  GAME.phase = "playing"; GAME.running = true; GAME.subject = subject;
-  GAME.score = 0; GAME.answered = 0; GAME.combo = 0; GAME.bestCombo = 0;
-  GAME.pool = pool; GAME.idx = 0; GAME.q = null; GAME.locked = false;
-  GAME.reward = 0; GAME.newBest = false;
-  GAME.endAt = Date.now() + GAME_SECONDS * 1000;
-  GAME.tickId = setInterval(gameTick, 100);
-  nextGameQuestion();
-}
-function nextGameQuestion() {
-  if (!GAME.running) return;
-  if (GAME.idx >= GAME.pool.length) {
-    const more = gamePool(GAME.subject, 80);
-    if (more.length) { GAME.pool = more; GAME.idx = 0; }
-    else if (GAME.pool.length) GAME.idx = 0;
-    else { endGame(); return; }
-  }
-  GAME.q = GAME.pool[GAME.idx++];
-  GAME.locked = false;
+function openGame(id) {
+  resetGameState();
+  if (!gameDef(id)) return;
+  GAME.view = "play"; GAME.id = id; GAME.mode = "intro";
   renderGame();
-  gamePaintHud();
-  focusGameOption();
 }
-function gameAnswer(i) {
-  if (!GAME.running || GAME.locked || !GAME.q) return;
-  GAME.locked = true; GAME.answered++;
-  const q = GAME.q, right = i === q.a;
-  if (right) { GAME.score++; GAME.combo++; GAME.bestCombo = Math.max(GAME.bestCombo, GAME.combo); }
-  else GAME.combo = 0;
-  $$("#gameOpts .game-opt").forEach((b, idx) => {
-    b.disabled = true;
-    if (idx === q.a) b.classList.add("right");
-    else if (idx === i) b.classList.add("wrong");
-  });
-  const scoreEl = $("#gameScore"), comboEl = $("#gameCombo"), feed = $("#gameFeed");
-  if (scoreEl) scoreEl.textContent = String(GAME.score);
-  if (comboEl) comboEl.textContent = String(GAME.combo);
-  if (feed) feed.textContent = right
-    ? ["Nice!", "Correct!", "Yes!", "On a roll!"][Math.min(GAME.combo - 1, 3)]
-    : "Not quite — the answer is " + q.o[q.a];
-  gameBeep(right);
-  GAME.nextId = setTimeout(() => { GAME.nextId = null; if (GAME.running) nextGameQuestion(); }, right ? 320 : 750);
+function bindGameSwipe(el, cb) {
+  if (!el) return;
+  let sx = 0, sy = 0;
+  el.addEventListener("touchstart", e => { const t = e.changedTouches && e.changedTouches[0]; if (!t) return; sx = t.clientX; sy = t.clientY; }, { passive: true });
+  el.addEventListener("touchend", e => {
+    const t = e.changedTouches && e.changedTouches[0]; if (!t) return;
+    const dx = t.clientX - sx, dy = t.clientY - sy;
+    if (Math.max(Math.abs(dx), Math.abs(dy)) < 26) return;
+    cb(Math.abs(dx) > Math.abs(dy) ? (dx > 0 ? "right" : "left") : (dy > 0 ? "down" : "up"));
+  }, { passive: true });
 }
-function endGame() {
-  if (!GAME.running) return;
-  GAME.running = false;
-  if (GAME.tickId) clearInterval(GAME.tickId);
-  if (GAME.nextId) clearTimeout(GAME.nextId);
-  GAME.tickId = GAME.nextId = null;
-  const score = GAME.score, prevBest = Number(S.gameBest) || 0;
-  GAME.newBest = score > prevBest;
-  if (GAME.newBest) S.gameBest = score;
-  S.gamePlays = (Number(S.gamePlays) || 0) + 1;
-  if (!S.gameXp || typeof S.gameXp !== "object") S.gameXp = {};
+function gameDpad(onDir) {
+  const dirs = [["up", "↑", "Up"], ["left", "←", "Left"], ["down", "↓", "Down"], ["right", "→", "Right"]];
+  return h("div", { class: "game-dpad", role: "group", "aria-label": "Direction controls" },
+    ...dirs.map(([id, glyph, label]) => h("button", { class: "game-dpad-btn d-" + id, type: "button", "aria-label": label, onclick: () => onDir(id) }, glyph)));
+}
+function gameHud(items) {
+  return h("div", { class: "game-hud" }, ...items.map(([label, id, val]) =>
+    h("div", { class: "game-hud-item" }, h("span", {}, label), h("b", { class: "num", id }, String(val)))));
+}
+
+/* ----- round results and XP ----- */
+function finishRound(gameId, score, rawXp, title, big, sub, stat, won) {
+  ensureGameState();
+  clearGameTimers();
+  GAME.running = false; GAME.mode = "over";
   const day = dkey(Date.now()), used = Number(S.gameXp[day]) || 0;
-  GAME.reward = Math.max(0, Math.min(score * 5, GAME_XP_CAP - used));
+  GAME.rawXp = Math.max(0, Number(rawXp) || 0);
+  GAME.reward = Math.max(0, Math.min(GAME.rawXp, GAME_XP_CAP - used));
   if (GAME.reward > 0) { S.gameXp[day] = used + GAME.reward; addXp(GAME.reward); }
+  S.gamePlays = (Number(S.gamePlays) || 0) + 1;
+  let newBest = false;
+  if (gameId === "ttt") {
+    if (won) { S.gameWins.ttt = (Number(S.gameWins.ttt) || 0) + 1; newBest = true; }
+  } else {
+    const n = Number(score) || 0, prev = Number(S.gameScores[gameId]) || 0;
+    if (n > prev) { S.gameScores[gameId] = n; newBest = true; }
+  }
+  if (gameId === "2048" && won) S.gameFlags["2048win"] = Date.now();
+  const all = Object.values(S.gameScores).map(Number).filter(Number.isFinite);
+  S.gameBest = Math.max(Number(S.gameScores["2048"]) || 0, Number(S.gameScores.snake) || 0, ...all, 0);
+  GAME.newBest = newBest && gameId !== "ttt" || (gameId === "ttt" && won && (Number(S.gameWins.ttt) || 0) > 1);
+  GAME.summary = { gameId, title, big: String(big), sub: sub || "", stat: stat || "", won: !!won };
+  if (gameId === "2048" && won) gameTone("win"); else if (won) gameTone("win"); else if (GAME.reward > 0) gameTone("ok");
   checkBadges(); save(); renderProgress(); renderToday();
-  GAME.phase = "ended";
   renderGame();
 }
-function renderGameIdle() {
-  const names = gameNames();
-  if (!names.includes(GAME.subject)) GAME.subject = names[0] || "Mixed";
-  const best = Number(S.gameBest) || 0, plays = Number(S.gamePlays) || 0, used = gameXpToday();
-  const pct = Math.min(100, Math.round(used / GAME_XP_CAP * 100));
-  const arena = h("article", { class: "game-arena game-idle", "aria-labelledby": "gameTitle" },
-    h("div", { class: "game-top" },
-      h("div", {}, h("p", { class: "game-eyebrow" }, "60-second challenge"), h("h3", { class: "game-title", id: "gameTitle" }, "Brain Blitz")),
-      h("div", { class: "game-best" }, h("span", {}, "Personal best"), h("b", { class: "num" }, String(best)))
-    ),
-    h("p", { class: "game-lead" }, "Race the clock. Answer as many questions as you can before the timer runs out."),
-    h("div", { class: "game-field" },
-      h("span", { class: "lbl" }, "Choose a subject"),
-      h("div", { class: "chips game-subjects", role: "group", "aria-label": "Game subject" },
-        ...names.map(n => h("button", {
-          class: "chip", type: "button", "aria-pressed": String(n === GAME.subject),
-          onclick: () => { if (GAME.phase === "idle") { GAME.subject = n; renderGame(); } }
-        }, n))
-      )
-    ),
-    h("div", { class: "game-start-row" },
-      h("button", { class: "btn hi game-start", type: "button", onclick: startGame }, "Start game"),
-      h("span", { class: "game-hint" }, plays ? plays + " game" + (plays === 1 ? "" : "s") + " played" : "No games played yet")
-    )
-  );
-  const side = h("div", { class: "col" },
-    h("article", { class: "card" },
-      h("h2", {}, "How to play"),
-      h("ul", { class: "game-rules" },
-        h("li", {}, "You have 60 seconds to answer quick questions."),
-        h("li", {}, "Tap the right option. Correct answers build a streak."),
-        h("li", {}, "Each correct answer earns 5 XP, up to 50 XP a day."),
-        h("li", {}, "Your best score is saved on this device.")
-      )
-    ),
-    h("article", { class: "card", "aria-label": "Game record" },
-      h("h2", {}, "Your game record"),
-      h("div", { class: "game-record" },
-        h("div", {}, h("span", { class: "cap" }, "Personal best"), h("b", { class: "num" }, String(best), h("small", {}, " correct"))),
-        h("div", {}, h("span", { class: "cap" }, "Games played"), h("b", { class: "num" }, String(plays))),
-        h("div", {}, h("span", { class: "cap" }, "Game XP today"), h("b", { class: "num" }, used + " / " + GAME_XP_CAP))
-      ),
-      h("div", { class: "meter", role: "progressbar", "aria-label": "Game XP earned today", "aria-valuemin": "0", "aria-valuemax": "100", "aria-valuenow": String(pct) }, h("i", { style: "width:" + pct + "%" }))
-    )
-  );
-  return h("div", { class: "grid2 even" }, arena, side);
-}
-function renderGamePlaying() {
-  const q = GAME.q;
-  if (!q) return h("div", { class: "card" }, "Loading…");
-  const left = Math.max(0, GAME.endAt - Date.now()), secs = Math.ceil(left / 1000);
-  return h("article", { class: "game-arena game-playing", "aria-labelledby": "gameQ" },
-    h("div", { class: "game-hud" },
-      h("div", { class: "game-hud-item" }, h("span", {}, "Time"), h("b", { class: "num", id: "gameTime", role: "timer" }, String(secs))),
-      h("div", { class: "game-hud-item" }, h("span", {}, "Score"), h("b", { class: "num", id: "gameScore" }, String(GAME.score))),
-      h("div", { class: "game-hud-item" }, h("span", {}, "Streak"), h("b", { class: "num", id: "gameCombo" }, String(GAME.combo)))
-    ),
-    h("div", { class: "game-bar", id: "gameBarWrap", role: "progressbar", "aria-label": "Time left", "aria-valuemin": "0", "aria-valuemax": String(GAME_SECONDS), "aria-valuenow": String(secs) }, h("i", { id: "gameBar" })),
-    h("p", { class: "game-subject-tag" }, GAME.subject),
-    h("h3", { class: "game-q", id: "gameQ", tabindex: "-1" }, q.q),
-    h("div", { class: "game-opts", id: "gameOpts" },
-      ...q.o.map((o, i) => h("button", { class: "game-opt", type: "button", onclick: () => gameAnswer(i) },
-        h("span", { class: "game-key", "aria-hidden": "true" }, String.fromCharCode(65 + i)),
-        h("span", { class: "game-opt-text" }, o)
-      ))
-    ),
-    h("div", { class: "game-feed", id: "gameFeed", role: "status", "aria-live": "polite" }, ""),
-    h("div", { class: "game-foot" }, h("button", { class: "btn chalk sm", type: "button", onclick: backToGameIdle }, "Quit game"))
-  );
-}
-function renderGameEnded() {
-  const best = Number(S.gameBest) || 0, score = GAME.score;
-  const acc = GAME.answered ? Math.round(score / GAME.answered * 100) : 0;
-  const rewardText = GAME.reward > 0 ? "+" + GAME.reward + " XP" : score > 0 ? "Daily game XP limit reached" : "No XP this round";
-  return h("article", { class: "game-arena game-ended", "aria-labelledby": "gameTitle" },
-    h("p", { class: "game-eyebrow" }, GAME.subject + " · 60 seconds"),
-    h("h3", { class: "game-title", id: "gameTitle" }, GAME.newBest ? "New personal best!" : "Time's up!"),
-    h("div", { class: "game-result-score num" }, String(score)),
-    h("p", { class: "game-result-line" }, "correct answers", GAME.answered ? " · " + acc + "% accuracy" : ""),
-    h("div", { class: "game-result-pills" },
-      h("span", { class: "game-pill" }, "Best: " + best),
-      h("span", { class: "game-pill" }, "Best streak: " + GAME.bestCombo),
-      h("span", { class: "game-pill hi" }, rewardText)
-    ),
-    h("div", { class: "game-start-row" },
-      h("button", { class: "btn hi", type: "button", onclick: startGame }, "Play again"),
-      h("button", { class: "btn chalk", type: "button", onclick: backToGameIdle }, "Change subject")
-    )
-  );
-}
+
+/* ----- shared render ----- */
 function renderGame() {
   const root = $("#gameRoot"); if (!root) return;
-  let view;
-  if (GAME.phase === "playing" && GAME.running) view = renderGamePlaying();
-  else if (GAME.phase === "ended") view = renderGameEnded();
-  else view = renderGameIdle();
-  root.replaceChildren(view);
+  ensureGameState();
+  let node;
+  if (GAME.view === "hub" || !GAME.id) node = renderGameHub();
+  else if (GAME.mode === "over") node = renderGameOver();
+  else if (GAME.mode === "playing") {
+    if (GAME.id === "2048") node = render2048();
+    else if (GAME.id === "snake") node = renderSnake();
+    else if (GAME.id === "memory") node = renderMemory();
+    else node = renderTTT();
+  } else node = renderGameIntro();
+  root.replaceChildren(node);
+}
+function renderGameHub() {
+  ensureGameState();
+  const plays = Number(S.gamePlays) || 0, used = gameXpToday(), pct = Math.min(100, Math.round(used / GAME_XP_CAP * 100));
+  const cards = GAMES.map(g => h("button", { class: "game-card", type: "button", onclick: () => openGame(g.id) },
+    h("span", { class: "game-card-top" },
+      h("span", { class: "game-card-ico", "aria-hidden": "true" }, g.icon),
+      h("span", { class: "game-card-tag" }, g.tag)),
+    h("b", { class: "game-card-name" }, g.name),
+    h("span", { class: "game-card-lead" }, g.lead),
+    h("span", { class: "game-card-foot" },
+      h("span", { class: "game-card-best" }, gameBestText(g.id)),
+      h("span", { class: "game-card-play" }, "Play →"))));
+  return h("div", { class: "game-hub-layout" },
+    h("article", { class: "game-arena game-hub", "aria-labelledby": "gameTitle" },
+      h("div", { class: "game-top" },
+        h("div", {}, h("p", { class: "game-eyebrow" }, "Brain break arcade"), h("h3", { class: "game-title", id: "gameTitle" }, "Mini games")),
+        h("div", { class: "game-best" }, h("span", {}, "Rounds played"), h("b", { class: "num" }, String(plays)))),
+      h("p", { class: "game-lead" }, "Four real games for your study break — puzzle, arcade, memory and board. No quiz questions here: just quick fun that still earns a little XP."),
+      h("div", { class: "game-hub-grid" }, ...cards)),
+    h("div", { class: "col game-hub-side" },
+      h("article", { class: "card", "aria-label": "Game XP" },
+        h("h2", {}, "Game XP today"),
+        h("div", { class: "game-record" },
+          h("div", {}, h("span", { class: "cap" }, "Earned"), h("b", { class: "num" }, used + " / " + GAME_XP_CAP)),
+          h("div", {}, h("span", { class: "cap" }, "Game rounds"), h("b", { class: "num" }, String(plays)))),
+        h("div", { class: "meter", role: "progressbar", "aria-label": "Game XP earned today", "aria-valuemin": "0", "aria-valuemax": "100", "aria-valuenow": String(pct) }, h("i", { style: "width:" + pct + "%" })),
+        h("p", { class: "small muted", style: "margin-top:10px" }, "Finishing a round earns XP, capped at 50 a day. Personal bests are saved on this device."),
+        h("p", { class: "small muted", style: "margin-top:6px" }, "Looking for subject practice? Use the Quiz tab.")),
+      h("article", { class: "card" },
+        h("h2", {}, "Badges to unlock"),
+        h("ul", { class: "game-rules" },
+          h("li", {}, "Game on — finish 5 game rounds."),
+          h("li", {}, "Arcade champ — score 500+ in 2048 or Snake."),
+          h("li", {}, "2048 club — reach the 2048 tile.")))));
+}
+function renderGameIntro() {
+  const g = gameDef(GAME.id) || GAMES[0];
+  return h("div", { class: "col" },
+    h("article", { class: "game-arena game-intro", "aria-labelledby": "gameTitle" },
+      h("div", { class: "game-top" },
+        h("div", {},
+          h("button", { class: "game-back", type: "button", onclick: backToGameHub }, "‹ Arcade"),
+          h("p", { class: "game-eyebrow" }, g.tag),
+          h("h3", { class: "game-title", id: "gameTitle" }, g.icon + " " + g.name)),
+        h("div", { class: "game-best" }, h("span", {}, g.id === "ttt" ? "Total wins" : "Personal best"),
+          h("b", { class: "num" }, g.id === "ttt" ? String(Number(S.gameWins && S.gameWins.ttt) || 0) : String(gameBest(g.id))))),
+      h("p", { class: "game-lead" }, g.lead),
+      h("ul", { class: "game-rules game-intro-rules" }, ...g.how.map(x => h("li", {}, x))),
+      h("div", { class: "game-start-row" },
+        h("button", { class: "btn hi game-start", type: "button", onclick: startGame }, "Start game"),
+        h("span", { class: "game-hint" }, "Earn up to " + GAME_XP_CAP + " game XP a day"))));
+}
+function renderGameOver() {
+  const s = GAME.summary || { gameId: GAME.id, title: "Round over", big: "", sub: "", stat: "" };
+  const def = gameDef(s.gameId) || GAMES[0];
+  const rewardText = GAME.reward > 0 ? "+" + GAME.reward + " XP" : GAME.rawXp > 0 ? "Daily game XP limit reached" : "No XP this round";
+  const bestTxt = s.gameId === "ttt" ? "Total wins: " + (Number(S.gameWins && S.gameWins.ttt) || 0) : "Best: " + gameBest(s.gameId);
+  return h("div", { class: "col" },
+    h("article", { class: "game-arena game-ended", "aria-labelledby": "gameTitle" },
+      h("p", { class: "game-eyebrow" }, def.icon + " " + def.name),
+      h("h3", { class: "game-title", id: "gameTitle" }, GAME.newBest ? "New personal best!" : s.title),
+      h("div", { class: "game-result-score num" }, s.big),
+      h("p", { class: "game-result-line" }, s.sub),
+      h("div", { class: "game-result-pills" },
+        h("span", { class: "game-pill" }, bestTxt),
+        h("span", { class: "game-pill" }, s.stat),
+        h("span", { class: "game-pill hi" }, rewardText)),
+      h("div", { class: "game-start-row" },
+        h("button", { class: "btn hi", type: "button", onclick: startGame }, "Play again"),
+        h("button", { class: "btn chalk", type: "button", onclick: backToGameHub }, "Back to arcade"))));
+}
+function startGame() {
+  if (!gameDef(GAME.id)) return;
+  resetGameStateKeepId();
+  GAME.mode = "playing"; GAME.running = true; GAME.reward = 0; GAME.rawXp = 0; GAME.newBest = false; GAME.summary = null;
+  if (GAME.id === "2048") start2048();
+  else if (GAME.id === "snake") startSnake();
+  else if (GAME.id === "memory") startMemory();
+  else startTTT();
+  renderGame();
+  if (GAME.id === "snake") { drawSnake(); updateSnakeHud(); scheduleSnake(); }
+}
+function resetGameStateKeepId() {
+  const id = GAME.id; clearGameTimers();
+  GAME.running = false; GAME.reward = 0; GAME.rawXp = 0; GAME.newBest = false; GAME.summary = null;
+  GAME.g2048 = null; GAME.snake = null; GAME.mem = null; GAME.ttt = null;
+  GAME.id = id; GAME.view = "play";
+}
+function quitRound() {
+  resetGameStateKeepId();
+  GAME.mode = "intro";
+  renderGame();
+}
+
+/* ----- 2048 ----- */
+function start2048() {
+  GAME.g2048 = { grid: Array(16).fill(0), score: 0 };
+  add2048Tile(); add2048Tile();
+}
+function add2048Tile() {
+  const g = GAME.g2048; if (!g) return false;
+  const empty = [];
+  g.grid.forEach((v, i) => { if (!v) empty.push(i); });
+  if (!empty.length) return false;
+  const i = empty[Math.floor(Math.random() * empty.length)];
+  g.grid[i] = Math.random() < 0.9 ? 2 : 4;
+  return true;
+}
+function canMove2048(grid) {
+  for (let i = 0; i < 16; i++) {
+    if (!grid[i]) return true;
+    if (i % 4 < 3 && grid[i] === grid[i + 1]) return true;
+    if (i < 12 && grid[i] === grid[i + 4]) return true;
+  }
+  return false;
+}
+function move2048(dir) {
+  const g = GAME.g2048;
+  if (!g || GAME.mode !== "playing" || GAME.id !== "2048") return;
+  const grid = g.grid, lines = [];
+  if (dir === "left" || dir === "right") {
+    for (let r = 0; r < 4; r++) { const idx = [0, 1, 2, 3].map(c => r * 4 + c); if (dir === "right") idx.reverse(); lines.push(idx); }
+  } else {
+    for (let c = 0; c < 4; c++) { const idx = [0, 1, 2, 3].map(r => r * 4 + c); if (dir === "down") idx.reverse(); lines.push(idx); }
+  }
+  let moved = false, gained = 0;
+  for (const idx of lines) {
+    const vals = idx.map(i => grid[i]).filter(Boolean), out = [];
+    for (let i = 0; i < vals.length; i++) {
+      if (i + 1 < vals.length && vals[i] === vals[i + 1]) { const v = vals[i] * 2; out.push(v); gained += v; i++; }
+      else out.push(vals[i]);
+    }
+    while (out.length < 4) out.push(0);
+    idx.forEach((cell, k) => { if (grid[cell] !== out[k]) moved = true; grid[cell] = out[k]; });
+  }
+  if (!moved) return;
+  g.score += gained;
+  add2048Tile();
+  gameTone(gained > 0 ? "ok" : "tap");
+  if (grid.some(v => v >= GAME_2048_GOAL)) {
+    const raw = Math.max(10, Math.min(40, 10 + Math.floor(g.score / 200) * 5));
+    finishRound("2048", g.score, raw, "You reached 2048!", g.score, "points · 2048 tile unlocked", "Tile 2048", true);
+    return;
+  }
+  if (!canMove2048(grid)) {
+    const raw = Math.max(5, Math.min(40, 5 + Math.floor(g.score / 200) * 5));
+    finishRound("2048", g.score, raw, "No moves left", g.score, "points", "Board full", false);
+    return;
+  }
+  renderGame();
+}
+function render2048() {
+  const g = GAME.g2048 || { grid: Array(16).fill(0), score: 0 };
+  const board = h("div", { class: "g2048-board", id: "g2048Board", role: "grid", "aria-label": "2048 board" },
+    ...g.grid.map(v => h("div", { class: "g2048-tile " + (v ? "tile-" + (v <= 2048 ? v : "super") : "empty"), role: "gridcell", "aria-label": v ? String(v) : "empty" }, v ? String(v) : "")));
+  bindGameSwipe(board, dir => move2048(dir));
+  return h("div", { class: "col" },
+    h("article", { class: "game-arena game-2048", "aria-labelledby": "gameTitle" },
+      h("div", { class: "game-top" },
+        h("div", {},
+          h("button", { class: "game-back", type: "button", onclick: quitRound }, "‹ Quit round"),
+          h("p", { class: "game-eyebrow" }, "Number puzzle"),
+          h("h3", { class: "game-title", id: "gameTitle" }, "🔢 2048")),
+        gameHud([["Score", "g2048Score", g.score], ["Best", "g2048Best", Math.max(gameBest("2048"), g.score)], ["Daily XP", "g2048Xp", Math.min(GAME_XP_CAP, gameXpToday()) + "/" + GAME_XP_CAP]])),
+      h("p", { class: "game-lead" }, "Merge matching tiles to reach 2048. Slide with the arrow keys, WASD, swipe or the pad."),
+      board,
+      gameDpad(dir => move2048(dir)),
+      h("div", { class: "game-foot" }, h("button", { class: "btn chalk sm", type: "button", onclick: quitRound }, "Quit round"))));
+}
+
+/* ----- Snake ----- */
+function startSnake() {
+  const snake = [{ x: 9, y: 10 }, { x: 8, y: 10 }, { x: 7, y: 10 }];
+  GAME.snake = { cols: 20, rows: 20, cells: snake, dir: { x: 1, y: 0 }, nextDir: { x: 1, y: 0 }, food: null, score: 0, alive: true, speed: 150 };
+  placeSnakeFood();
+}
+function placeSnakeFood() {
+  const s = GAME.snake; if (!s) return;
+  const free = [];
+  for (let y = 0; y < s.rows; y++) for (let x = 0; x < s.cols; x++) {
+    if (!s.cells.some(c => c.x === x && c.y === y)) free.push({ x, y });
+  }
+  s.food = free.length ? free[Math.floor(Math.random() * free.length)] : null;
+}
+function setSnakeDir(dir) {
+  const s = GAME.snake; if (!s || !s.alive || GAME.mode !== "playing") return;
+  const map = { up: { x: 0, y: -1 }, down: { x: 0, y: 1 }, left: { x: -1, y: 0 }, right: { x: 1, y: 0 } };
+  const nd = map[dir]; if (!nd) return;
+  if (nd.x === -s.dir.x && nd.y === -s.dir.y) return;
+  s.nextDir = nd;
+}
+function scheduleSnake() {
+  clearTimeout(GAME.nextId);
+  if (!GAME.running || GAME.id !== "snake" || !GAME.snake || !GAME.snake.alive) return;
+  GAME.nextId = setTimeout(snakeStep, GAME.snake.speed);
+}
+function snakeStep() {
+  const s = GAME.snake;
+  if (!GAME.running || GAME.id !== "snake" || !s || !s.alive || GAME.mode !== "playing") return;
+  if (document.hidden) { scheduleSnake(); return; }
+  s.dir = s.nextDir;
+  const head = { x: s.cells[0].x + s.dir.x, y: s.cells[0].y + s.dir.y };
+  const hitWall = head.x < 0 || head.y < 0 || head.x >= s.cols || head.y >= s.rows;
+  const ate = !!(s.food && head.x === s.food.x && head.y === s.food.y);
+  const body = ate ? s.cells : s.cells.slice(0, -1);
+  const hitSelf = body.some(c => c.x === head.x && c.y === head.y);
+  if (hitWall || hitSelf) {
+    s.alive = false;
+    gameTone("bad");
+    const raw = s.score > 0 ? Math.min(40, Math.ceil(s.score / 3)) : 0;
+    finishRound("snake", s.score, raw, "Snake game over", s.score, "points · " + (s.cells.length - 3) + " apple" + (s.cells.length - 3 === 1 ? "" : "s"), "Length " + s.cells.length, false);
+    return;
+  }
+  s.cells.unshift(head);
+  if (ate) { s.score += 10; placeSnakeFood(); s.speed = Math.max(78, s.speed - 4); gameTone("ok"); }
+  else s.cells.pop();
+  updateSnakeHud(); drawSnake(); scheduleSnake();
+}
+function snakeCell(ctx, x, y, cell, inset, r) {
+  const x0 = x * cell + inset, y0 = y * cell + inset, w = cell - inset * 2, hh = w;
+  ctx.beginPath();
+  const rr = Math.min(r, w / 2);
+  ctx.moveTo(x0 + rr, y0); ctx.lineTo(x0 + w - rr, y0); ctx.quadraticCurveTo(x0 + w, y0, x0 + w, y0 + rr);
+  ctx.lineTo(x0 + w, y0 + hh - rr); ctx.quadraticCurveTo(x0 + w, y0 + hh, x0 + w - rr, y0 + hh);
+  ctx.lineTo(x0 + rr, y0 + hh); ctx.quadraticCurveTo(x0, y0 + hh, x0, y0 + hh - rr);
+  ctx.lineTo(x0, y0 + rr); ctx.quadraticCurveTo(x0, y0, x0 + rr, y0); ctx.closePath();
+}
+function drawSnake(canvas) {
+  const s = GAME.snake; if (!s) return;
+  const cv = canvas || $("#gSnakeCanvas"); if (!cv) return;
+  const ctx = cv.getContext && cv.getContext("2d"); if (!ctx) return;
+  const size = cv.width, cell = size / s.cols;
+  ctx.fillStyle = "#0b130e"; ctx.fillRect(0, 0, size, size);
+  ctx.strokeStyle = "rgba(241, 240, 228, 0.045)"; ctx.lineWidth = 1;
+  for (let i = 1; i < s.cols; i++) {
+    ctx.beginPath(); ctx.moveTo(i * cell, 0); ctx.lineTo(i * cell, size); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(0, i * cell); ctx.lineTo(size, i * cell); ctx.stroke();
+  }
+  if (s.food) {
+    ctx.fillStyle = "#ff6b5e";
+    ctx.beginPath(); ctx.arc(s.food.x * cell + cell / 2, s.food.y * cell + cell / 2, cell * 0.31, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = "#8fe3a0";
+    ctx.beginPath(); ctx.ellipse(s.food.x * cell + cell * 0.62, s.food.y * cell + cell * 0.28, cell * 0.16, cell * 0.08, -0.6, 0, Math.PI * 2); ctx.fill();
+  }
+  for (let i = s.cells.length - 1; i >= 0; i--) {
+    const c = s.cells[i];
+    ctx.fillStyle = i === 0 ? "#f1c232" : (i % 2 ? "#3ecf8e" : "#2da874");
+    snakeCell(ctx, c.x, c.y, cell, cell * 0.08, cell * 0.28); ctx.fill();
+    if (i === 0) {
+      const look = s.dir, ex = c.x * cell + cell / 2 + look.x * cell * 0.16, ey = c.y * cell + cell / 2 + look.y * cell * 0.16;
+      const px = look.x === 0 ? cell * 0.14 : 0, py = look.y === 0 ? cell * 0.14 : 0;
+      ctx.fillStyle = "#12241b";
+      ctx.beginPath(); ctx.arc(ex - px, ey - py, cell * 0.055, 0, Math.PI * 2); ctx.fill();
+      ctx.beginPath(); ctx.arc(ex + px, ey + py, cell * 0.055, 0, Math.PI * 2); ctx.fill();
+    }
+  }
+}
+function updateSnakeHud() {
+  const s = GAME.snake; if (!s) return;
+  const sc = $("#gSnakeScore"), ln = $("#gSnakeLen"), bt = $("#gSnakeBest");
+  if (sc) sc.textContent = String(s.score);
+  if (ln) ln.textContent = String(s.cells.length);
+  if (bt) bt.textContent = String(Math.max(gameBest("snake"), s.score));
+}
+function renderSnake() {
+  const s = GAME.snake || { score: 0, cells: [], cols: 20, rows: 20 };
+  const cv = h("canvas", { class: "snake-canvas", id: "gSnakeCanvas", width: "480", height: "480", role: "img", "aria-label": "Snake game board. Use arrow keys, WASD, swipe or the direction pad to play." });
+  bindGameSwipe(cv, dir => setSnakeDir(dir));
+  return h("div", { class: "col" },
+    h("article", { class: "game-arena game-snake", "aria-labelledby": "gameTitle" },
+      h("div", { class: "game-top" },
+        h("div", {},
+          h("button", { class: "game-back", type: "button", onclick: quitRound }, "‹ Quit round"),
+          h("p", { class: "game-eyebrow" }, "Arcade classic"),
+          h("h3", { class: "game-title", id: "gameTitle" }, "🐍 Snake")),
+        gameHud([["Score", "gSnakeScore", s.score], ["Length", "gSnakeLen", s.cells.length], ["Best", "gSnakeBest", Math.max(gameBest("snake"), s.score)]])),
+      h("p", { class: "game-lead" }, "Eat apples, grow longer and avoid the walls and your own tail."),
+      h("div", { class: "snake-stage" }, cv),
+      gameDpad(dir => setSnakeDir(dir)),
+      h("div", { class: "game-foot" }, h("button", { class: "btn chalk sm", type: "button", onclick: quitRound }, "Quit round"))));
+}
+
+/* ----- Memory Match ----- */
+function startMemory() {
+  const deck = shuffle(MEM_FACES.concat(MEM_FACES)).map((emoji, id) => ({ id, emoji, matched: false }));
+  GAME.mem = { cards: deck, open: [], moves: 0, matched: 0, locked: false, startedAt: Date.now() };
+  clearInterval(GAME.timerId);
+  GAME.timerId = setInterval(() => {
+    const el = $("#gMemTime"); if (el && GAME.mem) el.textContent = Math.floor((Date.now() - GAME.mem.startedAt) / 1000) + "s";
+  }, 500);
+}
+function flipMemory(i) {
+  const m = GAME.mem;
+  if (!m || m.locked || GAME.mode !== "playing" || GAME.id !== "memory") return;
+  const c = m.cards[i];
+  if (!c || c.matched || m.open.includes(i)) return;
+  m.open.push(i);
+  gameTone("tap");
+  if (m.open.length === 2) {
+    m.moves++;
+    const [a, b] = m.open;
+    if (m.cards[a].emoji === m.cards[b].emoji) {
+      m.cards[a].matched = true; m.cards[b].matched = true; m.matched++; m.open = [];
+      gameTone("ok");
+      if (m.matched === MEM_FACES.length) {
+        clearInterval(GAME.timerId); GAME.timerId = null;
+        const secs = Math.max(1, Math.round((Date.now() - m.startedAt) / 1000));
+        const score = Math.max(20, 300 - m.moves * 8 - Math.floor(secs / 2));
+        const raw = m.moves <= 12 ? 30 : 20;
+        finishRound("memory", score, raw, "All pairs matched!", score, "points", m.moves + " moves · " + secs + "s", true);
+        return;
+      }
+      renderGame();
+    } else {
+      m.locked = true; renderGame();
+      GAME.nextId = setTimeout(() => {
+        if (GAME.mem !== m || GAME.mode !== "playing") return;
+        m.open = []; m.locked = false; GAME.nextId = null; renderGame();
+      }, 750);
+    }
+  } else renderGame();
+}
+function renderMemory() {
+  const m = GAME.mem || { cards: [], open: [], moves: 0, matched: 0, startedAt: Date.now() };
+  const elapsed = Math.floor((Date.now() - m.startedAt) / 1000);
+  const grid = h("div", { class: "mem-grid", role: "group", "aria-label": "Memory cards" },
+    ...m.cards.map((c, i) => {
+      const shown = !!c.matched || m.open.includes(i);
+      return h("button", { class: "mem-card" + (shown ? " shown" : "") + (c.matched ? " matched" : "") + (m.open.includes(i) ? " open" : ""),
+        type: "button", disabled: c.matched, "aria-label": c.matched ? "Matched " + c.emoji : shown ? "Card showing " + c.emoji : "Face down card " + (i + 1),
+        onclick: () => flipMemory(i) }, h("span", { class: "mem-face", "aria-hidden": "true" }, shown ? c.emoji : "✦"));
+    }));
+  return h("div", { class: "col" },
+    h("article", { class: "game-arena game-memory", "aria-labelledby": "gameTitle" },
+      h("div", { class: "game-top" },
+        h("div", {},
+          h("button", { class: "game-back", type: "button", onclick: quitRound }, "‹ Quit round"),
+          h("p", { class: "game-eyebrow" }, "Brain game"),
+          h("h3", { class: "game-title", id: "gameTitle" }, "🃏 Memory Match")),
+        gameHud([["Moves", "gMemMoves", m.moves], ["Pairs", "gMemPairs", m.matched + "/" + MEM_FACES.length], ["Time", "gMemTime", elapsed + "s"]])),
+      h("p", { class: "game-lead" }, "Find all eight matching pairs. Fewer moves and less time means a higher score."),
+      grid,
+      h("div", { class: "game-foot" }, h("button", { class: "btn chalk sm", type: "button", onclick: quitRound }, "Quit round"))));
+}
+
+/* ----- Tic-Tac-Toe ----- */
+function startTTT() { GAME.ttt = { board: Array(9).fill(""), over: false, busy: false, result: "" }; }
+function tttWinner(b) {
+  for (const l of TTT_LINES) if (b[l[0]] && b[l[0]] === b[l[1]] && b[l[1]] === b[l[2]]) return { who: b[l[0]], line: l };
+  return null;
+}
+function tttMinimax(b, turn, depth) {
+  const w = tttWinner(b);
+  if (w) return w.who === "O" ? 10 - depth : depth - 10;
+  if (b.every(Boolean)) return 0;
+  const moves = [];
+  for (let i = 0; i < 9; i++) if (!b[i]) moves.push(i);
+  if (turn === "O") {
+    let best = -Infinity;
+    for (const i of moves) { b[i] = "O"; best = Math.max(best, tttMinimax(b, "X", depth + 1)); b[i] = ""; }
+    return best;
+  }
+  let best = Infinity;
+  for (const i of moves) { b[i] = "X"; best = Math.min(best, tttMinimax(b, "O", depth + 1)); b[i] = ""; }
+  return best;
+}
+function tttBestMove(board) {
+  const b = board.slice(); let best = -Infinity; const picks = [];
+  for (let i = 0; i < 9; i++) {
+    if (b[i]) continue;
+    b[i] = "O"; const sc = tttMinimax(b, "X", 1); b[i] = "";
+    if (sc > best) { best = sc; picks.length = 0; picks.push(i); }
+    else if (sc === best) picks.push(i);
+  }
+  return picks.length ? picks[Math.floor(Math.random() * picks.length)] : -1;
+}
+function finishTTT(result, line) {
+  const t = GAME.ttt; if (!t) return;
+  t.over = true; t.result = result; t.line = line || null; t.busy = false;
+  const won = result === "win";
+  const score = won ? 100 : result === "draw" ? 50 : 0;
+  const raw = won ? 20 : result === "draw" ? 10 : 0;
+  const title = won ? "You win!" : result === "draw" ? "It's a draw" : "The bot wins this round";
+  const big = won ? "Win!" : result === "draw" ? "Draw" : "Loss";
+  const sub = won ? "Three in a row — nicely played." : result === "draw" ? "Nobody could break through." : "The bot got three in a row first.";
+  finishRound("ttt", score, raw, title, big, sub, won ? "+1 win" : result === "draw" ? "+1 draw" : "No win this time", won);
+}
+function tttClick(i) {
+  const t = GAME.ttt;
+  if (!t || GAME.mode !== "playing" || GAME.id !== "ttt" || t.over || t.busy || t.board[i]) return;
+  t.board[i] = "X"; gameTone("tap");
+  const w = tttWinner(t.board);
+  if (w) { finishTTT("win", w.line); return; }
+  if (t.board.every(Boolean)) { finishTTT("draw"); return; }
+  t.busy = true; renderGame();
+  GAME.nextId = setTimeout(() => {
+    if (GAME.ttt !== t || GAME.mode !== "playing") return;
+    GAME.nextId = null;
+    const move = tttBestMove(t.board);
+    if (move >= 0) t.board[move] = "O";
+    t.busy = false;
+    const w2 = tttWinner(t.board);
+    if (w2) { gameTone("bad"); finishTTT(w2.who === "X" ? "win" : "loss", w2.line); return; }
+    if (t.board.every(Boolean)) { finishTTT("draw"); return; }
+    gameTone("tap"); renderGame();
+  }, 380);
+}
+function renderTTT() {
+  const t = GAME.ttt || { board: Array(9).fill(""), over: false, busy: false };
+  const winLine = (tttWinner(t.board) || {}).line || [];
+  const board = h("div", { class: "ttt-board", role: "group", "aria-label": "Tic-tac-toe board. You are X." },
+    ...t.board.map((v, i) => h("button", {
+      class: "ttt-cell" + (v ? " " + v.toLowerCase() : "") + (winLine.includes(i) ? " win" : ""),
+      type: "button", disabled: !!v || t.over || t.busy, "aria-label": v ? "Square " + (i + 1) + ": " + v : "Empty square " + (i + 1),
+      onclick: () => tttClick(i)
+    }, v || "")));
+  return h("div", { class: "col" },
+    h("article", { class: "game-arena game-ttt", "aria-labelledby": "gameTitle" },
+      h("div", { class: "game-top" },
+        h("div", {},
+          h("button", { class: "game-back", type: "button", onclick: quitRound }, "‹ Quit round"),
+          h("p", { class: "game-eyebrow" }, "Board game · You are X"),
+          h("h3", { class: "game-title", id: "gameTitle" }, "⭕ Tic-Tac-Toe")),
+        gameHud([["Wins", "gTttWins", Number(S.gameWins && S.gameWins.ttt) || 0], ["Rounds", "gTttRounds", Number(S.gamePlays) || 0], ["You / Bot", "gTttSides", "X / O"]])),
+      h("p", { class: "game-lead" }, t.busy ? "Bot is thinking…" : "Tap an empty square to place your X. Get three in a row to win."),
+      board,
+      h("div", { class: "game-foot" }, h("button", { class: "btn chalk sm", type: "button", onclick: quitRound }, "Quit round"))));
 }
 
 /* ---------- progress ---------- */
@@ -1258,17 +1600,24 @@ function init() {
     clearTimeout(armT); armed = false; b.textContent = "Erase all my data";
     resetTimer(); S = blank(); S.seeded = true; T.dur = T.left = (S.focusMin || 25) * 60000; Q.items = []; save();
     cancelTutorWork();
-    if (GAME.tickId) clearInterval(GAME.tickId);
-    if (GAME.nextId) clearTimeout(GAME.nextId);
-    GAME.tickId = GAME.nextId = null; GAME.running = false; GAME.phase = "idle"; GAME.subject = "Mixed"; GAME.q = null;
+    cancelGame();
     try { localStorage.removeItem(TUTOR_LS); } catch (e) {}
     tutorChats = [blankTutorChat()]; activeChatId = tutorChats[0].id; saveTutorChats();
     renderRelated([]); renderAll(); toast("All data erased.");
   });
-  const wakeTimer = () => { if (T.running) tick(); if (GAME.running) gameTick(); };
+  const wakeTimer = () => { if (T.running) tick(); };
   document.addEventListener("visibilitychange", () => { if (!document.hidden) wakeTimer(); });
   window.addEventListener("focus", wakeTimer);
   window.addEventListener("pageshow", wakeTimer);
+  document.addEventListener("keydown", e => {
+    if (location.hash !== "#games" || GAME.view !== "play" || GAME.mode !== "playing") return;
+    const map = { arrowleft: "left", a: "left", arrowright: "right", d: "right", arrowup: "up", w: "up", arrowdown: "down", s: "down" };
+    const dir = map[String(e.key || "").toLowerCase()];
+    if (!dir) return;
+    if (GAME.id === "2048") { e.preventDefault(); move2048(dir); }
+    else if (GAME.id === "snake") { e.preventDefault(); setSnakeDir(dir); }
+  });
+  ensureGameState();
   initBank();
   route(); renderAll(); renderAiState();
   $("#storeNote").textContent = "Your progress is saved in this browser, on this device.";

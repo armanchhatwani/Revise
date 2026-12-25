@@ -11,10 +11,10 @@ Developer: Arman Chhatwani
 - Task planner for organizing schoolwork.
 - Built-in educational tutor.
 - Practice quizzes and question banks.
-- Brain Blitz, a 60-second learning game that earns XP.
+- Real arcade games: 2048, Snake, Memory Match and Tic-Tac-Toe, with best scores and XP.
 - Progress tracking, XP, and study streaks.
-- Optional student chat with profiles and calls.
-- Installable apps: Android (.apk), Windows (.exe) and Linux (.deb).
+- Optional rich chat: direct messages, groups, reactions, replies, forwarding, pinned messages, polls, voice notes, stickers, typing indicators, presence, read receipts, message search, mute/pin/archive and one-to-one calls. Username/password accounts, Google sign-in and guest mode are supported.
+- Real native apps: Android (.apk), Windows (.exe) and Linux (.deb).
 
 ## Built-in Tutor
 
@@ -24,7 +24,8 @@ It can also search the web when it cannot confidently answer a question.
 
 ## Platform
 
-Revise Desk is a browser-based study application with installable apps for Android, Windows and Linux.
+Revise Desk works in a web browser and as real native apps: an Android WebView app,
+a Windows Win32/WebView2 desktop app and a Linux GTK 3/WebKit2GTK desktop app.
 It is built with HTML, CSS, JavaScript, and a Node.js server for optional features.
 
 ## Important Pages
@@ -37,4 +38,4 @@ It is built with HTML, CSS, JavaScript, and a Node.js server for optional featur
 
 ## Audience
 
-Students looking for tools to organize studying, practise questions, and improve learning.
+Students looking for tools to organize studying, practise questions, play quick real games, and improve learning.

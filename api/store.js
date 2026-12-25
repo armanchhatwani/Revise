@@ -20,7 +20,7 @@ const MAX_MEMBERS = 50;
 const MAX_ROOMS = 60;
 const FILE_CHUNK = 500000;
 const RENAME_STALE_MS = 60 * 1000;
-const KIND_LABEL = { image: "📷 Photo", video: "🎬 Video", audio: "🎤 Voice message", file: "📎 File" };
+const KIND_LABEL = { image: "📷 Photo", video: "🎬 Video", audio: "🎤 Voice message", file: "📎 File", poll: "📊 Poll" };
 
 const env = k => String(process.env[k] || "").trim();
 const parse = s => { try { return JSON.parse(s); } catch (e) { return null; } };
@@ -32,7 +32,8 @@ const peerOf = u => ({
   display: String(u.display || "").replace(/\s+/g, " ").trim().slice(0, 40) || u.name,
   bio: String(u.bio || "").replace(/\s+/g, " ").trim().slice(0, 160),
   avatar: safeAvatar(u.avatar),
-  guest: !!u.guest
+  guest: !!u.guest,
+  seen: Number(u.seen) || 0
 });
 const FILE_URL = /^\/api\/file\?id=[a-f0-9]{32}$/;
 const safeAvatar = u => FILE_URL.test(String(u)) || /^https:\/\/[a-z0-9.-]+\.public\.blob\.vercel-storage\.com\/chat\//.test(String(u)) ? String(u) : "";
@@ -49,6 +50,8 @@ function profileOf(u) {
 function previewOf(m) {
   if (!m) return "";
   if (m.deleted) return "Message deleted";
+  if (m.kind === "poll") return "📊 " + String((m.poll && m.poll.q) || "Poll");
+  if (m.sticker) return "Sticker " + String(m.t || "");
   if (m.kind && m.kind !== "text") return (KIND_LABEL[m.kind] || "📎 File") + (m.t ? ": " + m.t : "");
   return String(m.t || "");
 }
@@ -1000,20 +1003,32 @@ async function roomList(me) {
     const idx = await db().collection("users/" + me + "/rooms").get();
     if (idx.empty) return [];
     const entries = idx.docs.map(d => ({ id: d.id, peer: d.data().peer || null }));
-    const snaps = await Promise.all(entries.map(e => db().doc("rooms/" + e.id).get()));
+    const dmAt = [];
+    entries.forEach((e, i) => { if (e.id[0] === "d") dmAt.push(i); });
+    const refs = entries.map(e => db().doc("rooms/" + e.id));
+    const peerRefs = dmAt.map(i => db().doc("users/" + otherOf(entries[i].id, me)));
+    const snaps = await db().getAll(...refs, ...peerRefs);
+    const livePeerAt = new Map();
+    dmAt.forEach((entryIdx, j) => {
+      const s = snaps[entries.length + j];
+      if (s && s.exists) livePeerAt.set(entryIdx, s.data());
+    });
     const rooms = [];
     entries.forEach((e, i) => {
       const s = snaps[i];
       if (!s.exists) return;
       const d = s.data(), dm = e.id[0] === "d";
       const admin = !dm && groupAdmin(d, me);
+      const livePeer = dm ? (livePeerAt.get(i) || null) : null;
+      const peer = e.peer || null;
+      const seen = dm ? Number((livePeer && livePeer.seen) || (peer && peer.seen) || 0) : 0;
       rooms.push({
         id: e.id,
         type: dm ? "dm" : "group",
         name: dm ? otherOf(e.id, me) : (d.name || "Group"),
-        display: e.peer ? e.peer.display : undefined,
-        avatar: dm ? (e.peer ? e.peer.avatar : "") : safeAvatar(d.avatar),
-        bio: dm ? (e.peer ? e.peer.bio : "") : String(d.bio || "").slice(0, 160),
+        display: dm ? (peer && peer.display) || (livePeer ? String(livePeer.display || "").slice(0, 40) : undefined) : undefined,
+        avatar: dm ? (peer ? peer.avatar : "") : safeAvatar(d.avatar),
+        bio: dm ? (peer ? peer.bio : "") : String(d.bio || "").slice(0, 160),
         code: admin ? d.code : undefined,
         owner: d.owner,
         admins: dm ? undefined : (d.admins || []),
@@ -1021,7 +1036,10 @@ async function roomList(me) {
         isAdmin: admin,
         seq: Number(d.seq) || 0,
         members: (d.members || []).length,
-        last: d.last || null
+        last: d.last || null,
+        seen,
+        reads: d.reads && typeof d.reads === "object" ? d.reads : {},
+        pins: Array.isArray(d.pins) ? d.pins : []
       });
     });
     rooms.sort((x, y) => ((y.last && y.last.ts) || 0) - ((x.last && x.last.ts) || 0));
@@ -1039,7 +1057,8 @@ async function roomList(me) {
   let at = 0;
   for (const id of ids) {
     const meta = parse(out[at++]) || {}, seq = Number(out[at++]) || 0, last = parse((out[at++] || [])[0]), count = Number(out[at++]) || 0;
-    const peer = id[0] === "d" ? profileOf(parse(out[at++])) : null;
+    const rawPeer = id[0] === "d" ? parse(out[at++]) : null;
+    const peer = rawPeer ? Object.assign(profileOf(rawPeer) || {}, { seen: Number(rawPeer.seen) || 0 }) : null;
     const dm = id[0] === "d";
     const admin = !dm && groupAdmin(meta, me);
     rooms.push({
@@ -1051,7 +1070,10 @@ async function roomList(me) {
       code: admin ? meta.code : undefined, owner: meta.owner, admins: dm ? undefined : (meta.admins || []),
       role: dm ? undefined : meta.owner === me ? "owner" : admin ? "admin" : "member", isAdmin: admin,
       seq, members: count,
-      last: last ? { u: last.u, t: previewOf(last).slice(0, 80), ts: last.ts } : null
+      last: last ? { u: last.u, t: previewOf(last).slice(0, 80), ts: last.ts } : null,
+      seen: dm && peer ? Number(peer.seen) || 0 : 0,
+      reads: meta.reads && typeof meta.reads === "object" ? meta.reads : {},
+      pins: Array.isArray(meta.pins) ? meta.pins : []
     });
   }
   rooms.sort((x, y) => ((y.last && y.last.ts) || 0) - ((x.last && x.last.ts) || 0));
@@ -1143,6 +1165,19 @@ async function addEvent(id, event) {
   return evId;
 }
 
+const TYPING_TTL = 8000;
+const MAX_PINS = 5;
+
+function freshTyping(map, now) {
+  const out = {};
+  if (!map || typeof map !== "object") return out;
+  for (const u of Object.keys(map)) {
+    const ts = Number(map[u]) || 0;
+    if (ts && now - ts < TYPING_TTL) out[u] = ts;
+  }
+  return out;
+}
+
 async function pollRoom(id, me, since, sinceEv) {
   if (useFirebase()) {
     const snap = await db().doc("rooms/" + id).get();
@@ -1167,19 +1202,144 @@ async function pollRoom(id, me, since, sinceEv) {
       const q = await db().collection("rooms/" + id + "/messages").orderBy("s", "desc").limit(80).get();
       msgs = q.docs.map(x => x.data()).reverse();
     }
-    return { msgs, ev, events };
+    const now = Date.now();
+    return {
+      msgs, ev, events,
+      pins: Array.isArray(d.pins) ? d.pins : [],
+      reads: d.reads && typeof d.reads === "object" ? d.reads : {},
+      typing: freshTyping(d.typing, now),
+      now
+    };
   }
 
-  if (!(await isMember(id, me))) return null;
-  const ev = Number(await r1("GET", "room:" + id + ":ev")) || 0;
+  if (typeof id !== "string" || !/^[dg]_[a-z0-9_~]{3,60}$/.test(id)) return null;
+  const out = await rx([
+    ["SISMEMBER", "room:" + id + ":members", me],
+    ["GET", "room:" + id + ":ev"],
+    ["GET", "room:" + id + ":meta"],
+    ["LRANGE", "room:" + id + ":events", -200, -1],
+    ["LRANGE", "room:" + id + ":msgs", -80, -1]
+  ]);
+  if (out[0] !== 1) return null;
+  const ev = Number(out[1]) || 0;
+  const meta = parse(out[2]) || {};
   let events = [];
   if (ev > sinceEv) {
-    const rawEv = (await r1("LRANGE", "room:" + id + ":events", -200, -1)) || [];
-    events = rawEv.map(parse).filter(e => e && e.id > sinceEv && e.id <= ev);
+    events = (out[3] || []).map(parse).filter(e => e && e.id > sinceEv && e.id <= ev);
   }
-  const raw = (await r1("LRANGE", "room:" + id + ":msgs", -80, -1)) || [];
-  const msgs = raw.map(parse).filter(m => m && m.s > since - 5);
-  return { msgs, ev, events };
+  const msgs = (out[4] || []).map(parse).filter(m => m && m.s > since - 5);
+  const now = Date.now();
+  return {
+    msgs, ev, events,
+    pins: Array.isArray(meta.pins) ? meta.pins : [],
+    reads: meta.reads && typeof meta.reads === "object" ? meta.reads : {},
+    typing: freshTyping(meta.typing, now),
+    now
+  };
+}
+
+/* ---------- presence, typing, reads, pins, search ---------- */
+const presenceTouched = new Map();
+async function touchPresence(me, ts) {
+  if (!me) return;
+  ts = Math.max(0, Number(ts) || Date.now());
+  const last = Number(presenceTouched.get(me) || 0);
+  if (ts - last < 40000) return;
+  presenceTouched.set(me, ts);
+  try {
+    if (useFirebase()) {
+      await db().doc("users/" + me).set({ seen: ts }, { merge: true });
+    } else {
+      const u = parse(await r1("GET", "user:" + me));
+      if (!u) return;
+      u.seen = ts;
+      await r1("SET", "user:" + me, JSON.stringify(u));
+    }
+  } catch (e) { presenceTouched.delete(me); }
+}
+
+async function setTyping(id, me, on) {
+  const ts = on ? Date.now() : 0;
+  if (useFirebase()) {
+    await db().doc("rooms/" + id).update({ ["typing." + me]: ts });
+    return;
+  }
+  const meta = parse(await r1("GET", "room:" + id + ":meta")) || {};
+  meta.typing = Object.assign({}, meta.typing || {}, { [me]: ts });
+  await r1("SET", "room:" + id + ":meta", JSON.stringify(meta));
+}
+
+async function markRead(id, me, s) {
+  s = Math.max(0, Number(s) || 0);
+  if (!s) return 0;
+  if (useFirebase()) {
+    let top = 0;
+    await db().runTransaction(async tx => {
+      const ref = db().doc("rooms/" + id);
+      const snap = await tx.get(ref);
+      if (!snap.exists) return;
+      const d = snap.data();
+      const max = Math.min(s, Number(d.seq) || s);
+      const prev = Number((d.reads && d.reads[me]) || 0);
+      if (prev >= max) { top = prev; return; }
+      top = max;
+      tx.update(ref, { ["reads." + me]: max });
+    });
+    return top;
+  }
+  const meta = parse(await r1("GET", "room:" + id + ":meta"));
+  if (!meta) return 0;
+  const max = Math.min(s, Number(await r1("GET", "room:" + id + ":seq")) || s);
+  meta.reads = meta.reads || {};
+  const prev = Number(meta.reads[me] || 0);
+  if (prev >= max) return prev;
+  meta.reads[me] = max;
+  await r1("SET", "room:" + id + ":meta", JSON.stringify(meta));
+  return max;
+}
+
+async function togglePin(id, me, msg) {
+  const pin = { s: msg.s, u: msg.u, t: previewOf(msg).slice(0, 140), ts: Date.now(), by: me };
+  if (useFirebase()) {
+    let pins = [];
+    await db().runTransaction(async tx => {
+      const ref = db().doc("rooms/" + id);
+      const snap = await tx.get(ref);
+      if (!snap.exists) return;
+      const cur = Array.isArray(snap.data().pins) ? snap.data().pins : [];
+      const has = cur.some(p => p.s === msg.s);
+      pins = has ? cur.filter(p => p.s !== msg.s) : cur.concat(pin).slice(-MAX_PINS);
+      tx.update(ref, { pins });
+    });
+    return pins;
+  }
+  const meta = parse(await r1("GET", "room:" + id + ":meta")) || {};
+  const cur = Array.isArray(meta.pins) ? meta.pins : [];
+  const has = cur.some(p => p.s === msg.s);
+  const pins = has ? cur.filter(p => p.s !== msg.s) : cur.concat(pin).slice(-MAX_PINS);
+  meta.pins = pins;
+  await r1("SET", "room:" + id + ":meta", JSON.stringify(meta));
+  return pins;
+}
+
+async function searchMessages(id, q, max) {
+  const needle = String(q || "").toLowerCase().trim().slice(0, 80);
+  if (!needle) return [];
+  let list = [];
+  if (useFirebase()) {
+    const snap = await db().collection("rooms/" + id + "/messages").orderBy("s", "desc").limit(250).get();
+    list = snap.docs.map(x => x.data()).reverse();
+  } else {
+    const raw = (await r1("LRANGE", "room:" + id + ":msgs", -300, -1)) || [];
+    list = raw.map(parse).filter(Boolean);
+  }
+  const out = [];
+  for (const m of list) {
+    if (!m || m.deleted) continue;
+    const hay = (previewOf(m) + " " + String(m.t || "")).toLowerCase();
+    if (hay.includes(needle)) out.push(m);
+  }
+  return out.slice(-(max || 40)).reverse();
 }
 
 /* ---------- call signals ---------- */
@@ -1319,6 +1479,7 @@ module.exports = {
   setGroupAdmin, rotateGroupCode, deleteGroup,
   claimCode, resolveCode, roomList,
   addMessage, findMessage, putMessage, addEvent, refreshLast, pollRoom,
+  touchPresence, setTyping, markRead, togglePin, searchMessages,
   pushSignal, listSignals,
   putFile, getFile,
   getSetting, setSetting, savePushSub, listPushSubs, removePushSub,

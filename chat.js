@@ -2,22 +2,62 @@
 /* Revise Desk chat: sign in, direct messages, group chats, media and calls.
    Talks to /api/chat (messages and WebRTC signalling) and /api/upload (Vercel Blob). */
 (function () {
-  const API = "/api/chat", UPLOAD = "/api/upload", TOKEN_KEY = "padhai-chat-v1", SEEN_KEY = "padhai-chat-seen-v1", PUSH_KEY = "padhai-push-key-v1", GUEST_KEY = "padhai-chat-guest-v1";
-  const MAX_FILE = 3 * 1024 * 1024, MAX_VOICE_MS = 2 * 60 * 1000;
+  const API = "/api/chat", UPLOAD = "/api/upload", TOKEN_KEY = "padhai-chat-v1", SEEN_KEY = "padhai-chat-seen-v1", PUSH_KEY = "padhai-push-key-v1", GUEST_KEY = "padhai-chat-guest-v1", HIDDEN_KEY = "padhai-chat-hidden-v1", PREFS_KEY = "padhai-chat-prefs-v1";
+  const MAX_FILE = 3 * 1024 * 1024, MAX_VOICE_MS = 2 * 60 * 1000, TYPING_TTL = 8000;
   const NAME_RE = /^[a-z0-9_]{3,20}$/;
-  const KIND_LABEL = { image: "📷 Photo", video: "🎬 Video", audio: "🎤 Voice message", file: "📎 File" };
+  const KIND_LABEL = { image: "📷 Photo", video: "🎬 Video", audio: "🎤 Voice message", file: "📎 File", poll: "📊 Poll" };
   const EMOJI = "😀 😃 😄 😁 😆 😅 😂 🤣 😊 😇 🙂 🙃 😉 😌 😍 🥰 😘 😗 😙 😚 😋 😛 😜 😝 🤪 🤗 🤭 🤫 🤔 🤐 😐 😑 😶 😏 😒 🙄 😬 😮 😱 😨 😰 😥 😓 🤯 😳 🥺 😢 😭 😤 😠 😡 🤬 🤯 😴 🤤 😪 😵 🤐 🥴 🤢 🤮 🤧 😷 🤒 🤕 🤑 🤠 😈 👿 👻 💀 👽 🤖 💩 👍 👎 👌 ✌️ 🤞 🤟 🤘 👊 ✊ 👏 🙌 👐 🤲 🙏 💪 🫶 ❤️ 🧡 💛 💚 💙 💜 🖤 🤍 💔 ✨ ⭐ 🌟 🔥 💯 ✅ ❌ ⚠️ 📚 📖 ✏️ 📝 🎯 🏆 🥇 🎓 💡 🔔 ⏰ 📅 🚀 🌈 ☀️ 🌙 🍎 🍕 ☕".split(" ");
+
+  const REACTIONS = ["👍", "❤️", "😂", "😮", "😢", "🙏", "🔥", "🎉", "👀", "💯", "✅", "🙌"];
+  const STICKERS = ["😂", "❤️", "👍", "🔥", "🥳", "😎", "🤯", "🙏", "💯", "🎉", "😭", "🤝", "👏", "🚀", "✨", "💀", "🐐", "🧠", "📚", "☕", "😴", "🤓", "😤", "🥲"];
 
   const C = {
     ok: null, upload: null, token: "", name: "", profile: { name: "", display: "", bio: "", avatar: "" },
     rooms: [], cur: null, msgs: new Map(), seen: {},
-    mode: "signin", panel: "", busy: false, sending: false, attach: null, rec: null, emoji: false,
+    mode: "signin", panel: "", busy: false, sending: false, attach: null, rec: null, emoji: false, emojiTab: "emoji",
     search: "", edit: null, menu: 0, menuBelow: false, delConfirm: 0, ev: {},
     profileOpen: false, pending: null, avatarBusy: false, backend: "",
     groupOpen: false, groupInfo: null, groupDraft: null, groupBusy: false, groupAvatarBusy: false,
-    groupConfirm: "", groupNew: "", pushOn: false, pushBusy: false, pendingRoom: "", googleClientId: "", guestCreds: null
+    groupConfirm: "", groupNew: "", pushOn: false, pushBusy: false, pendingRoom: "", googleClientId: "", guestCreds: null,
+    typing: {}, reply: null, reactFor: 0, fwdMsg: null, fwdSel: [], fwdBusy: false, fwdError: "",
+    pollOpen: false, pollDraft: null, pollBusy: false, pollError: "",
+    searchOpen: false, searchQ: "", searchRes: [], searchBusy: false, searchErr: "",
+    hidden: {}, prefs: { muted: {}, archived: {}, pinned: {} }, roomMenu: "", showArchived: false,
+    typingSent: 0, highlight: 0, voteBusy: 0, infoMsg: 0, fmtOpen: false
   };
-  let pollT = null, listT = null, sigT = null;
+  let pollT = null, listT = null, sigT = null, typingTimer = null, typingStopT = null, searchT = null, highlightT = null;
+  let hiddenAll = {}, prefsAll = {};
+  try { hiddenAll = JSON.parse(localStorage.getItem(HIDDEN_KEY) || "{}") || {}; } catch (e) { hiddenAll = {}; }
+  try { prefsAll = JSON.parse(localStorage.getItem(PREFS_KEY) || "{}") || {}; } catch (e) { prefsAll = {}; }
+  function loadLocal() {
+    if (!C.name) { C.hidden = {}; C.prefs = { muted: {}, archived: {}, pinned: {} }; return; }
+    C.hidden = hiddenAll[C.name] && typeof hiddenAll[C.name] === "object" ? hiddenAll[C.name] : {};
+    const p = prefsAll[C.name] && typeof prefsAll[C.name] === "object" ? prefsAll[C.name] : {};
+    C.prefs = { muted: p.muted || {}, archived: p.archived || {}, pinned: p.pinned || {} };
+  }
+  function saveHiddenLocal() {
+    if (!C.name) return;
+    hiddenAll[C.name] = C.hidden;
+    try { localStorage.setItem(HIDDEN_KEY, JSON.stringify(hiddenAll)); } catch (e) {}
+  }
+  function savePrefsLocal() {
+    if (!C.name) return;
+    prefsAll[C.name] = C.prefs;
+    try { localStorage.setItem(PREFS_KEY, JSON.stringify(prefsAll)); } catch (e) {}
+  }
+  const prefOn = (kind, id) => !!(C.prefs && C.prefs[kind] && C.prefs[kind][id]);
+  function togglePref(kind, id) {
+    if (!C.prefs[kind]) C.prefs[kind] = {};
+    if (C.prefs[kind][id]) delete C.prefs[kind][id]; else C.prefs[kind][id] = true;
+    savePrefsLocal();
+  }
+  const hiddenIds = roomId => Array.isArray(C.hidden[roomId]) ? C.hidden[roomId] : [];
+  function hideMessage(roomId, s) {
+    const list = hiddenIds(roomId).filter(x => x !== s);
+    list.push(s);
+    C.hidden[roomId] = list.slice(-500);
+    saveHiddenLocal();
+  }
 
   const CALL = {
     pc: null, stream: null, remote: null, room: "", peer: "", peerAvatar: "", callId: "", media: "audio", role: "",
@@ -49,11 +89,14 @@
     google_failed: "Google sign-in could not be verified. Please try again.",
     google_conflict: "That Google account could not be linked. Try again or continue as guest.",
     not_guest: "Only guest accounts can use a guest password.",
+    bad_poll: "A poll needs a question and at least two options.",
+    bad_reaction: "That reaction could not be added.",
     try_again: "That did not work. Please try again."
   };
   const say = e => toast(ERR[e && e.code] || "Something went wrong. Try again.");
 
   try { const t = JSON.parse(localStorage.getItem(TOKEN_KEY) || "null"); if (t && t.token) { C.token = t.token; C.name = t.name; } } catch (e) {}
+  loadLocal();
   C.profile = { name: C.name, display: C.name, bio: "", avatar: "", guest: false };
   try { C.seen = JSON.parse(localStorage.getItem(SEEN_KEY) || "{}") || {}; } catch (e) {}
   try {
@@ -94,18 +137,28 @@
   const upload = body => request(UPLOAD, body);
 
   /* ---------- session ---------- */
+  function resetTransient() {
+    C.rooms = []; C.cur = null; C.msgs = new Map(); C.panel = ""; C.search = ""; C.edit = null; C.menu = 0; C.delConfirm = 0; C.ev = {}; C.profileOpen = false; C.pending = null;
+    C.groupOpen = false; C.groupInfo = null; C.groupDraft = null; C.groupConfirm = ""; C.groupNew = ""; C.pushOn = false;
+    C.typing = {}; C.reply = null; C.reactFor = 0; C.fwdMsg = null; C.fwdSel = []; C.fwdBusy = false; C.fwdError = "";
+    C.pollOpen = false; C.pollDraft = null; C.pollBusy = false; C.pollError = "";
+    C.searchOpen = false; C.searchQ = ""; C.searchRes = []; C.searchBusy = false; C.searchErr = "";
+    C.roomMenu = ""; C.showArchived = false; C.highlight = 0; C.typingSent = 0; C.voteBusy = 0; C.emoji = false; C.emojiTab = "emoji";
+    C.infoMsg = 0; C.fmtOpen = false;
+  }
   function setSession(j) {
+    stopTyping(true);
     C.token = j.token; C.name = j.name;
     C.profile = j.profile || { name: j.name, display: j.name, bio: "", avatar: "", guest: !!j.guest };
     try { localStorage.setItem(TOKEN_KEY, JSON.stringify({ token: j.token, name: j.name })); } catch (e) {}
-    C.rooms = []; C.cur = null; C.msgs = new Map(); C.panel = ""; C.search = ""; C.edit = null; C.menu = 0; C.delConfirm = 0; C.ev = {}; C.profileOpen = false; C.pending = null;
-    C.groupOpen = false; C.groupInfo = null; C.groupDraft = null; C.groupConfirm = ""; C.groupNew = ""; C.pushOn = false;
+    loadLocal(); resetTransient();
     refreshRooms().then(() => { startTimers(); return openPendingRoom(); }).catch(() => {}); refreshProfile(); syncPush().then(ok => { if (ok) render(); }).catch(() => {}); render();
   }
   function signOut(expired) {
     stopPush().catch(() => {});
-    C.token = ""; C.name = ""; C.profile = { name: "", display: "", bio: "", avatar: "", guest: false }; C.rooms = []; C.cur = null; C.msgs = new Map(); C.panel = ""; C.search = ""; C.edit = null; C.menu = 0; C.delConfirm = 0; C.ev = {}; C.profileOpen = false; C.pending = null;
-    C.groupOpen = false; C.groupInfo = null; C.groupDraft = null; C.groupConfirm = ""; C.groupNew = ""; C.pushOn = false;
+    stopTyping(true);
+    C.token = ""; C.name = ""; C.profile = { name: "", display: "", bio: "", avatar: "", guest: false };
+    resetTransient(); loadLocal();
     try { localStorage.removeItem(TOKEN_KEY); } catch (e) {}
     if (CALL.state !== "idle" || CALL.incoming) endCall({ notify: false, silent: true });
     if (expired) toast("Please sign in again."); render(); updateDot();
@@ -115,10 +168,13 @@
   async function refreshRooms() {
     if (!C.token) return;
     const before = new Map(C.rooms.map(r => [r.id, r]));
-    try { C.rooms = (await api({ action: "rooms" })).rooms || []; } catch (e) { return; }
+    try {
+      const list = (await api({ action: "rooms" })).rooms || [];
+      C.rooms = list.map(r => Object.assign({ reads: {}, pins: [], seen: 0 }, r));
+    } catch (e) { return; }
     if (before.size) notifyRoomChanges(before);
     if (C.cur && !C.rooms.some(r => r.id === C.cur)) C.cur = null;
-    updateDot(); if (view()) renderList(); renderHead();
+    updateDot(); if (view()) { renderList(); renderHead(); renderPins(); }
   }
   function notifyRoomChanges(before) {
     if (!C.token) return;
@@ -126,6 +182,7 @@
       const old = before.get(r.id);
       if (!old || !r.last || Number(r.seq) <= Number(old.seq) || r.last.u === C.name) continue;
       if (r.id === C.cur && view() && !document.hidden) continue;
+      if (prefOn("muted", r.id) || prefOn("archived", r.id)) continue;
       const who = r.type === "group" ? (r.last.u || "Someone") : (r.display || r.name || "Someone");
       const title = r.type === "group" ? (r.name || "Group") : "New message from @" + who;
       const body = r.type === "group" ? who + ": " + (r.last.t || "") : (r.last.t || "");
@@ -150,11 +207,13 @@
       const j = await api({ action: "poll", room: id, since, sinceEv: C.ev[id] || 0 });
       if (id !== C.cur) return;
       const room = C.rooms.find(x => x.id === id);
-      let changed = false, listChanged = false;
+      let changed = false, listChanged = false, readsChanged = false;
       const apply = m => {
         if (!m) return;
         const old = C.msgs.get(m.s);
-        if (old && old.editedAt === m.editedAt && old.deleted === m.deleted) return;
+        if (old && old.editedAt === m.editedAt && old.deleted === m.deleted &&
+            JSON.stringify(old.reactions || {}) === JSON.stringify(m.reactions || {}) &&
+            JSON.stringify(old.poll || {}) === JSON.stringify(m.poll || {})) return;
         C.msgs.set(m.s, m); changed = true;
         if (room) {
           if (m.s > room.seq) { room.seq = m.s; listChanged = true; }
@@ -164,8 +223,20 @@
       for (const m of j.msgs || []) apply(m);
       for (const e of j.events || []) apply(e && e.msg);
       if (j.ev != null) C.ev[id] = Number(j.ev) || 0;
-      if (changed) { renderMsgs(); markSeen(); }
-      if (listChanged) renderList();
+      if (room) {
+        if (j.reads && typeof j.reads === "object") {
+          const prev = JSON.stringify(room.reads || {});
+          room.reads = j.reads;
+          if (JSON.stringify(room.reads) !== prev) readsChanged = true;
+        }
+        if (Array.isArray(j.pins) && JSON.stringify(room.pins || []) !== JSON.stringify(j.pins)) {
+          room.pins = j.pins; renderPins();
+        }
+      }
+      C.typing[id] = j.typing && typeof j.typing === "object" ? j.typing : {};
+      renderTyping();
+      if (changed || readsChanged) { renderMsgs(); markSeen(); }
+      if (listChanged) { renderList(); renderHead(); }
     } catch (e) { if (e.code === "not_member") { C.cur = null; render(); refreshRooms(); } }
     finally { C.busy = false; }
   }
@@ -175,10 +246,60 @@
   }
   function markSeen() {
     const r = C.rooms.find(x => x.id === C.cur); if (!r || !C.msgs.size) return;
-    const top = Math.max(...C.msgs.keys()); if ((C.seen[r.id] || 0) < top) { C.seen[r.id] = top; saveSeen(); updateDot(); renderList(); }
+    const top = Math.max(...C.msgs.keys());
+    if ((C.seen[r.id] || 0) < top) { C.seen[r.id] = top; saveSeen(); updateDot(); renderList(); }
+    r.reads = r.reads || {};
+    if (Number(r.reads[C.name] || 0) < top) {
+      r.reads[C.name] = top;
+      if (C.token) api({ action: "read", room: r.id, s: top }).catch(() => {});
+    }
   }
   const unread = r => Math.max(0, r.seq - (C.seen[r.id] || 0));
-  function updateDot() { const n = C.rooms.reduce((a, r) => a + (r.id === C.cur ? 0 : (unread(r) > 0 ? 1 : 0)), 0); const d = $("#chatDot"); if (d) d.hidden = n === 0; }
+  function updateDot() {
+    const n = C.rooms.reduce((a, r) => a + (r.id === C.cur || prefOn("muted", r.id) || prefOn("archived", r.id) ? 0 : (unread(r) > 0 ? 1 : 0)), 0);
+    const d = $("#chatDot"); if (d) d.hidden = n === 0;
+  }
+
+  /* ---------- typing indicators ---------- */
+  function typingNames(id) {
+    const map = C.typing[id] || {}, now = Date.now();
+    return Object.keys(map).filter(u => u !== C.name && Number(map[u] || 0) && now - Number(map[u]) < TYPING_TTL);
+  }
+  function renderTyping() {
+    const el = $("#typingLine"); if (!el) return;
+    const names = C.cur ? typingNames(C.cur) : [];
+    if (!names.length) {
+      el.hidden = true; el.textContent = "";
+      if (typingTimer) { clearInterval(typingTimer); typingTimer = null; }
+      return;
+    }
+    const r = C.rooms.find(x => x.id === C.cur);
+    const label = r && r.type === "group" && names.length > 1
+      ? names.slice(0, 3).map(n => "@" + n).join(", ") + (names.length > 3 ? " and others are typing…" : " are typing…")
+      : "@" + names[0] + " is typing…";
+    el.hidden = false; el.textContent = label;
+    if (!typingTimer) typingTimer = setInterval(() => { renderTyping(); }, 1000);
+  }
+  function sendTypingOn() {
+    if (!C.cur || !C.token) return;
+    const now = Date.now();
+    if (now - C.typingSent < 2500) return;
+    C.typingSent = now;
+    api({ action: "typing", room: C.cur, on: true }).catch(() => {});
+  }
+  function stopTyping(force) {
+    clearTimeout(typingStopT); typingStopT = null;
+    if (!C.cur || !C.token) { C.typingSent = 0; return; }
+    if (!force && Date.now() - C.typingSent > 6000) { C.typingSent = 0; return; }
+    if (C.typingSent) api({ action: "typing", room: C.cur, on: false }).catch(() => {});
+    C.typingSent = 0;
+  }
+  function noteTyping() {
+    if (!C.cur || C.edit || !C.token) return;
+    sendTypingOn();
+    clearTimeout(typingStopT);
+    typingStopT = setTimeout(() => stopTyping(), 2600);
+  }
 
   function startTimers() {
     stopTimers(); if (!C.token) return;
@@ -290,16 +411,25 @@
   }
 
   async function openRoom(id) {
-    if (id !== C.cur) { clearAttachment(); C.emoji = false; }
+    if (id !== C.cur) { clearAttachment(); stopTyping(true); C.emoji = false; }
     C.cur = id; C.msgs = new Map(); C.panel = ""; C.search = ""; C.edit = null; C.menu = 0; C.delConfirm = 0;
     C.profileOpen = false; C.pending = null; C.groupOpen = false; C.groupInfo = null; C.groupDraft = null; C.groupConfirm = "";
+    C.reply = null; C.reactFor = 0; C.fwdMsg = null; C.pollOpen = false; C.pollDraft = null; C.pollError = "";
+    C.searchOpen = false; C.searchQ = ""; C.searchRes = []; C.searchBusy = false; C.searchErr = ""; C.roomMenu = ""; C.highlight = 0;
+    C.infoMsg = 0; C.fmtOpen = false; C.showArchived = false;
     render();
     try {
       const j = await api({ action: "poll", room: id, since: 0 });
       if (C.cur !== id) return;
       for (const m of j.msgs || []) C.msgs.set(m.s, m);
       C.ev[id] = Number(j.ev) || 0;
-      renderMsgs(true); markSeen();
+      C.typing[id] = j.typing && typeof j.typing === "object" ? j.typing : {};
+      const r = C.rooms.find(x => x.id === id);
+      if (r) {
+        if (j.reads && typeof j.reads === "object") r.reads = j.reads;
+        if (Array.isArray(j.pins)) r.pins = j.pins;
+      }
+      renderMsgs(true); markSeen(); renderPins(); renderTyping();
     } catch (e) { say(e); }
     const t = $("#chatIn"); if (t && matchMedia("(min-width: 900px)").matches) t.focus();
   }
@@ -424,7 +554,14 @@
     } catch (er) { say(er); } finally { btn.disabled = false; }
   }
 
-  const previewOf = m => m && m.deleted ? "Message deleted" : m && m.kind && m.kind !== "text" ? (KIND_LABEL[m.kind] || "📎 File") + (m.t ? ": " + m.t : "") : String((m && m.t) || "");
+  const previewOf = m => {
+    if (!m) return "";
+    if (m.deleted) return "Message deleted";
+    if (m.kind === "poll") return "📊 " + String((m.poll && m.poll.q) || "Poll");
+    if (m.sticker) return "Sticker " + String(m.t || "");
+    if (m.kind && m.kind !== "text") return (KIND_LABEL[m.kind] || "📎 File") + (m.t ? ": " + m.t : "");
+    return String(m.t || "");
+  };
   const fmtSize = n => { n = Number(n) || 0; return n < 1024 ? n + " B" : n < 1048576 ? (n / 1024).toFixed(n < 10240 ? 1 : 0) + " KB" : (n / 1048576).toFixed(1) + " MB"; };
   const fmtClock = s => Math.floor(s / 60) + ":" + String(Math.max(0, Math.floor(s % 60))).padStart(2, "0");
   const safeBlob = u => {
@@ -434,11 +571,48 @@
       return x.protocol === "https:" && x.hostname.endsWith(".public.blob.vercel-storage.com") && x.pathname.startsWith("/chat/") ? x.href : "";
     } catch (e) { return ""; }
   };
-  function avatar(url, name, cls) {
-    const safe = safeBlob(url);
-    return h("span", { class: "av" + (cls ? " " + cls : ""), "aria-hidden": "true" },
-      safe ? h("img", { src: safe, alt: "" }) : initial(name));
+  const isOnlineSeen = ts => { ts = Number(ts) || 0; return ts > 0 && Date.now() - ts < 70000; };
+  const dmOnline = r => !!(r && r.type === "dm" && r.name !== C.name && isOnlineSeen(r.seen));
+  function fmtSeen(ts) {
+    ts = Number(ts) || 0; if (!ts) return "";
+    if (isOnlineSeen(ts)) return "online";
+    const d = new Date(ts), n = new Date();
+    const hm = d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+    if (d.toDateString() === n.toDateString()) return "last seen today at " + hm;
+    const y = new Date(n.getTime() - 864e5);
+    if (d.toDateString() === y.toDateString()) return "last seen yesterday at " + hm;
+    return "last seen " + d.toLocaleDateString([], { day: "numeric", month: "short" });
   }
+  function avatar(url, name, cls, online) {
+    const safe = safeBlob(url);
+    return h("span", { class: "av" + (cls ? " " + cls : "") + (online ? " online" : ""), "aria-hidden": "true" },
+      safe ? h("img", { src: safe, alt: "" }) : initial(name),
+      online ? h("span", { class: "presence-dot", title: "Online" }) : null);
+  }
+  const MD_RE = /```([\s\S]+?)```|`([^`\n]+)`|\*\*([^*\n]+)\*\*|__([^_\n]+)__|~~([^~\n]+)~~|\*([^*\n]+)\*|_([^_\n]+)_|(https?:\/\/[^\s<>"']+)|(@[a-z0-9_]{3,20})/gi;
+  function formatText(text) {
+    const frag = document.createDocumentFragment();
+    const s = String(text == null ? "" : text);
+    let last = 0, m;
+    MD_RE.lastIndex = 0;
+    while ((m = MD_RE.exec(s))) {
+      if (m.index > last) frag.append(s.slice(last, m.index));
+      if (m[1] != null) frag.append(h("pre", { class: "md-pre" }, m[1].replace(/^\n+|\n+$/g, "")));
+      else if (m[2] != null) frag.append(h("code", { class: "md-code" }, m[2]));
+      else if (m[3] != null || m[4] != null) frag.append(h("strong", {}, m[3] != null ? m[3] : m[4]));
+      else if (m[5] != null) frag.append(h("s", {}, m[5]));
+      else if (m6Or(m)) frag.append(h("em", {}, m[6] != null ? m[6] : m[7]));
+      else if (m[8] != null) {
+        const url = m[8].replace(/[.,;:!?)\]]+$/, "");
+        frag.append(h("a", { class: "msg-link", href: url, target: "_blank", rel: "noopener noreferrer" }, url));
+        if (url.length < m[8].length) frag.append(m[8].slice(url.length));
+      } else if (m[9] != null) frag.append(h("span", { class: "mention" }, m[9]));
+      last = MD_RE.lastIndex;
+    }
+    if (last < s.length) frag.append(s.slice(last));
+    return frag;
+  }
+  function m6Or(m) { return m[6] != null || m[7] != null; }
   const labelOf = r => r && r.type === "dm" ? (r.display && r.display !== r.name ? r.display : "@" + r.name) : (r && r.name) || "Chat";
 
   function file64(file) {
@@ -470,7 +644,8 @@
     }
     if (!text && !C.attach) { toast("Type a message or attach a file."); return; }
     C.sending = true; setSending(true);
-    const att = C.attach;
+    const reply = C.reply, att = C.attach;
+    if (C.edit || att || text) stopTyping(true);
     try {
       let extra = {};
       if (att) {
@@ -478,14 +653,31 @@
         const up = await upload({ name: att.file.name || "file", type: att.file.type || "", size: att.file.size, data: await file64(att.file) });
         extra = { kind: att.kind, url: up.url, name: up.name, size: up.size, mime: up.type, dur: att.dur || 0 };
       }
-      const j = await api(Object.assign({ action: "send", room: C.cur, text }, extra));
+      const payload = Object.assign({ action: "send", room: C.cur, text }, extra);
+      if (reply) payload.replyTo = { s: reply.s, u: reply.u, t: reply.t };
+      const j = await api(payload);
       t.value = ""; if (C.attach === att) clearAttachment(); C.emoji = false;
+      if (C.reply === reply) { C.reply = null; renderReply(); }
       C.msgs.set(j.msg.s, j.msg);
       const r = C.rooms.find(x => x.id === C.cur);
       if (r) { r.seq = Math.max(r.seq, j.msg.s); r.last = { u: j.msg.u, t: previewOf(j.msg).slice(0, 80), ts: j.msg.ts }; }
       markSeen(); renderList(); renderMsgs(true); renderEmoji(); renderAttachBar();
     } catch (er) { say(er); }
     finally { C.sending = false; setSending(false); if (t) t.focus(); }
+  }
+  async function sendSticker(sticker) {
+    if (!C.cur || C.sending || C.edit) { if (C.edit) toast("Cancel editing first."); return; }
+    if (C.rec) { toast("Tap ■ to stop the voice recording first."); return; }
+    C.sending = true; C.emoji = false; renderEmoji(); setSending(true);
+    stopTyping(true);
+    try {
+      const j = await api({ action: "send", room: C.cur, text: sticker, sticker: true });
+      C.msgs.set(j.msg.s, j.msg);
+      const r = C.rooms.find(x => x.id === C.cur);
+      if (r) { r.seq = Math.max(r.seq, j.msg.s); r.last = { u: j.msg.u, t: previewOf(j.msg).slice(0, 80), ts: j.msg.ts }; }
+      markSeen(); renderList(); renderMsgs(true);
+    } catch (er) { say(er); }
+    finally { C.sending = false; setSending(false); }
   }
   function setSending(on) { const b = $("#chatSend"); if (b) { b.disabled = on; b.textContent = on ? "Saving…" : C.edit ? "Save" : "Send"; } }
   function updateSendLabel() { const b = $("#chatSend"); if (b && !C.sending) b.textContent = C.edit ? "Save" : "Send"; }
@@ -653,11 +845,19 @@
     setTimeout(() => { if (C.rec && C.rec.rec === rec) stop(); }, MAX_VOICE_MS);
   }
 
-  /* ---------- emoji ---------- */
+  /* ---------- emoji and stickers ---------- */
   function renderEmoji() {
     const p = $("#emojiPop"); if (!p) return;
     p.hidden = !C.emoji;
-    if (!p.childElementCount) p.replaceChildren(...EMOJI.map(e => h("button", { class: "emoji", type: "button", "aria-label": "Insert " + e, onclick: () => insertEmoji(e) }, e)));
+    if (!C.emoji) { p.replaceChildren(); return; }
+    const tab = C.emojiTab === "stickers" ? "stickers" : "emoji";
+    const tabs = h("div", { class: "emoji-tabs" },
+      h("button", { class: "emoji-tab" + (tab === "emoji" ? " on" : ""), type: "button", "aria-pressed": String(tab === "emoji"), onclick: () => { C.emojiTab = "emoji"; renderEmoji(); } }, "Emoji"),
+      h("button", { class: "emoji-tab" + (tab === "stickers" ? " on" : ""), type: "button", "aria-pressed": String(tab === "stickers"), onclick: () => { C.emojiTab = "stickers"; renderEmoji(); } }, "Stickers"));
+    const grid = tab === "stickers"
+      ? h("div", { class: "sticker-grid" }, STICKERS.map(e => h("button", { class: "sticker-item", type: "button", title: "Send sticker " + e, "aria-label": "Send sticker " + e, onclick: () => sendSticker(e) }, e)))
+      : h("div", { class: "emoji-grid" }, EMOJI.map(e => h("button", { class: "emoji", type: "button", "aria-label": "Insert " + e, onclick: () => insertEmoji(e) }, e)));
+    p.replaceChildren(tabs, grid);
   }
   function insertEmoji(e) {
     const t = $("#chatIn"); if (!t) return;
@@ -734,6 +934,11 @@
     C.profile = j.profile || Object.assign({}, C.profile, { name: newName });
     try { localStorage.setItem(TOKEN_KEY, JSON.stringify({ token: j.token, name: newName })); } catch (e) {}
     if (C.guestCreds && C.guestCreds.name === oldName) saveGuestCreds(newName, C.guestCreds.password);
+    if (oldName && newName && oldName !== newName) {
+      if (hiddenAll[oldName]) { hiddenAll[newName] = hiddenAll[oldName]; delete hiddenAll[oldName]; try { localStorage.setItem(HIDDEN_KEY, JSON.stringify(hiddenAll)); } catch (e) {} }
+      if (prefsAll[oldName]) { prefsAll[newName] = prefsAll[oldName]; delete prefsAll[oldName]; try { localStorage.setItem(PREFS_KEY, JSON.stringify(prefsAll)); } catch (e) {} }
+      loadLocal();
+    }
     if (CALL.room && CALL.room[0] === "d") CALL.room = mapRoom(CALL.room);
     C.msgs = new Map(); C.ev = {};
     C.groupOpen = false; C.groupInfo = null; C.groupDraft = null; C.groupConfirm = ""; C.groupNew = "";
@@ -1281,6 +1486,7 @@
       h("div", { class: "row" }, h("input", { class: "in", id: "panelIn", name: "v", maxlength: C.panel === "join" ? "6" : "40", autocomplete: "off", autocapitalize: C.panel === "new" ? "sentences" : "none", required: true }),
         h("button", { class: "btn sm", type: "submit" }, C.panel === "dm" ? "Open chat" : C.panel === "new" ? "Create" : "Join"),
         h("button", { class: "btn ghost sm", type: "button", onclick: () => { C.panel = ""; render(); } }, "Cancel"))) : null;
+    const archivedCount = C.rooms.filter(r => prefOn("archived", r.id)).length;
     const shell = h("div", { class: "chat-shell" + (C.cur ? " open" : "") },
       h("aside", { class: "chat-side", "aria-label": "Your chats" },
         h("div", { class: "side-top" },
@@ -1298,6 +1504,7 @@
           h("button", { class: "btn sm", type: "button", onclick: () => { C.panel = "dm"; render(); $("#panelIn").focus(); } }, "New contact"),
           h("button", { class: "btn ghost sm", type: "button", onclick: () => { C.panel = "new"; render(); $("#panelIn").focus(); } }, "New group"),
           h("button", { class: "btn ghost sm", type: "button", onclick: () => { C.panel = "join"; render(); $("#panelIn").focus(); } }, "Join group")),
+        archivedCount ? h("button", { class: "btn ghost sm archive-toggle", type: "button", "aria-pressed": String(C.showArchived), onclick: () => { C.showArchived = !C.showArchived; renderList(); render(); } }, (C.showArchived ? "Hide archived" : "Archived") + " (" + archivedCount + ")") : null,
         !C.pushOn ? h("button", { class: "btn ghost sm alert-btn", type: "button", onclick: () => enablePush() }, "🔔 Enable message alerts") : null,
         panel, h("ul", { class: "list roomlist", id: "roomList" })),
       h("section", { class: "chat-main", "aria-label": "Conversation" },
@@ -1305,35 +1512,49 @@
         !C.pushOn ? h("div", { class: "push-banner" },
           h("span", {}, "🔔 Enable alerts so messages and calls reach you even when Revise Desk is closed."),
           h("button", { class: "btn sm", type: "button", onclick: () => enablePush() }, "Enable")) : null,
+        h("div", { class: "pins-bar", id: "pinsBar", hidden: true }),
+        h("div", { class: "search-panel", id: "searchPanel", hidden: true }),
         h("div", { class: "msgs", id: "msgs", role: "log", "aria-live": "polite" }),
+        h("div", { class: "typing-line", id: "typingLine", hidden: true }),
         h("form", { class: "chat-compose", id: "chatForm", onsubmit: e => { e.preventDefault(); send(); } },
+          h("div", { class: "reply-bar", id: "replyBar", hidden: true }),
+          h("div", { class: "fmt-bar", id: "fmtBar", hidden: true }),
           h("div", { class: "edit-bar", id: "editBar", hidden: true }),
           h("div", { class: "attach-bar", id: "attachBar", hidden: true }),
           h("div", { class: "emoji-pop", id: "emojiPop", hidden: true }),
           h("div", { class: "compose-row" },
             h("div", { class: "compose-tools" },
-              h("button", { class: "iconbtn", type: "button", title: "Insert emoji", "aria-label": "Insert emoji", "data-emoji": "1", onclick: () => { C.emoji = !C.emoji; renderEmoji(); const t = $("#chatIn"); if (t) t.focus(); } }, "😊"),
-              h("button", { class: "iconbtn", type: "button", title: C.upload === false ? "Attachments are not available yet" : "Attach a file", "aria-label": "Attach a file", disabled: C.upload === false, onclick: pickFile }, "📎"),
+              h("button", { class: "iconbtn", type: "button", title: "Insert emoji or sticker", "aria-label": "Insert emoji or sticker", "data-emoji": "1", onclick: () => { C.emoji = !C.emoji; renderEmoji(); const t = $("#chatIn"); if (t) t.focus(); } }, "😊"),
+              h("button", { class: "iconbtn", type: "button", title: "Formatting", "aria-label": "Formatting", "aria-pressed": String(C.fmtOpen), onclick: () => { C.fmtOpen = !C.fmtOpen; renderFmt(); const t = $("#chatIn"); if (t) t.focus(); } }, "Aa"),
+              h("button", { class: "iconbtn", type: "button", title: C.upload === false ? "Attachments are not available yet" : "Attach a file", "aria-label": "Attach a file", disabled: C.upload === false || C.edit, onclick: pickFile }, "📎"),
+              h("button", { class: "iconbtn", type: "button", title: C.edit ? "Cancel editing to create a poll" : "Create a poll", "aria-label": "Create a poll", disabled: !!C.edit, onclick: openPoll }, "📊"),
               h("button", { class: "iconbtn", id: "micBtn", type: "button", title: "Record a voice message", "aria-label": "Record a voice message", disabled: C.upload === false, onclick: toggleRecording }, "🎤")),
             h("label", { class: "sr", for: "chatIn" }, "Message"),
             h("textarea", { id: "chatIn", rows: "1", maxlength: "1000", placeholder: C.edit ? "Edit your message" : "Write a message",
-              oninput: e => { if (C.edit) C.edit.draft = e.target.value; },
+              oninput: e => {
+                if (C.edit) C.edit.draft = e.target.value; else noteTyping();
+              },
               onkeydown: e => {
                 if (e.key === "Escape" && C.edit) { e.preventDefault(); cancelEdit(); return; }
+                if (e.key === "Escape" && C.reply) { e.preventDefault(); C.reply = null; renderReply(); return; }
                 if (e.key === "Escape" && C.emoji) { C.emoji = false; renderEmoji(); }
                 if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); }
               } }),
             h("button", { class: "btn", id: "chatSend", type: "submit" }, C.edit ? "Save" : "Send")))));
-    root.replaceChildren(...[shell, C.profileOpen ? profileModal() : null, C.groupOpen ? groupModal() : null].filter(Boolean));
+    root.replaceChildren(...[shell, C.profileOpen ? profileModal() : null, C.groupOpen ? groupModal() : null,
+      C.fwdMsg ? fwdModal() : null, C.pollOpen ? pollModal() : null, C.infoMsg ? infoModal() : null].filter(Boolean));
     if (C.edit) { const t = $("#chatIn"); if (t) t.value = C.edit.draft || ""; }
     renderList(); renderHead(); renderMsgs(true);
     renderEditBar(); renderAttachBar(); renderEmoji(); renderMic(); updateSendLabel();
+    renderPins(); renderTyping(); renderReply(); renderFmt(); renderSearch();
   }
   function renderList() {
     const ul = $("#roomList"); if (!ul) return;
     const q = normName(C.search);
-    const rooms = q ? C.rooms.filter(r => String(r.name || "").toLowerCase().includes(q) ||
-      (r.type === "dm" && String(r.display || "").toLowerCase().includes(q))) : C.rooms;
+    const matched = q ? C.rooms.filter(r => String(r.name || "").toLowerCase().includes(q) ||
+      (r.type === "dm" && String(r.display || "").toLowerCase().includes(q))) : C.rooms.slice();
+    const rooms = matched.filter(r => q || C.showArchived || !prefOn("archived", r.id) || r.id === C.cur);
+    rooms.sort((a, b) => (prefOn("pinned", b.id) ? 1 : 0) - (prefOn("pinned", a.id) ? 1 : 0));
     const exact = q && C.rooms.some(r => String(r.name || "").toLowerCase() === q ||
       (r.type === "dm" && String(r.display || "").toLowerCase() === q));
     const canStart = q && NAME_RE.test(q) && !exact;
@@ -1342,25 +1563,45 @@
       ul.replaceChildren(h("li", { class: "empty" }, h("b", {}, q ? "No contacts found" : "No chats yet"), hint));
       return;
     }
-    const items = rooms.map(r => { const n = r.id === C.cur ? 0 : unread(r);
-      const av = avatar(r.avatar, r.name);
+    const items = rooms.map(r => {
+      const n = r.id === C.cur ? 0 : unread(r);
+      const av = avatar(r.avatar, r.name, "", dmOnline(r));
+      const icons = (prefOn("pinned", r.id) ? "📌 " : "") + (prefOn("muted", r.id) ? "🔕 " : "");
       return h("li", {}, h("button", { class: "room" + (r.id === C.cur ? " on" : ""), type: "button", onclick: () => openRoom(r.id) },
         av,
-        h("span", { class: "rt" }, h("b", {}, labelOf(r)), h("span", { class: "small muted rl" }, r.last ? (r.last.u === C.name ? "You: " : (r.type === "group" ? r.last.u + ": " : "")) + r.last.t : r.type === "group" ? r.members + " members" : r.name === C.name ? "Message yourself" : "Say hi")),
-        n ? h("span", { class: "unread", "aria-label": n + " new" }, n > 99 ? "99+" : String(n)) : null)); });
+        h("span", { class: "rt" }, h("b", {}, labelOf(r)), h("span", { class: "small muted rl" }, icons + (r.last ? (r.last.u === C.name ? "You: " : (r.type === "group" ? r.last.u + ": " : "")) + r.last.t : r.type === "group" ? r.members + " members" : r.name === C.name ? "Message yourself" : "Say hi"))),
+        n ? h("span", { class: "unread", "aria-label": n + " new" }, n > 99 ? "99+" : String(n)) : null));
+    });
     if (canStart) items.push(h("li", {}, h("button", { class: "room start", type: "button", onclick: () => startContact(q) },
       h("span", { class: "av", "aria-hidden": "true" }, "+"),
       h("span", { class: "rt" }, h("b", {}, q === C.name ? "Open your own chat" : "Start chat with @" + q), h("span", { class: "small muted rl" }, q === C.name ? "Message yourself" : "Send a message to this username")))));
     ul.replaceChildren(...items);
   }
+  function roomMenuPop(r) {
+    return h("div", { class: "room-menu-pop", role: "menu" },
+      h("button", { class: "linkbtn", type: "button", onclick: openSearch }, "🔍 Search in chat"),
+      h("button", { class: "linkbtn", type: "button", onclick: () => toggleRoomPref("muted") }, prefOn("muted", r.id) ? "🔔 Unmute chat" : "🔕 Mute chat"),
+      h("button", { class: "linkbtn", type: "button", onclick: () => toggleRoomPref("pinned") }, prefOn("pinned", r.id) ? "📌 Unpin chat" : "📌 Pin chat"),
+      h("button", { class: "linkbtn", type: "button", onclick: () => toggleRoomPref("archived") }, prefOn("archived", r.id) ? "📤 Unarchive chat" : "🗄️ Archive chat"));
+  }
   function renderHead() {
     const t = $("#mainTop"); if (!t) return; const r = C.rooms.find(x => x.id === C.cur);
-    $(".chat-shell") && $(".chat-shell").classList.toggle("open", !!r);
+    const shell = $(".chat-shell"); if (shell) shell.classList.toggle("open", !!r);
     if (!r) { t.replaceChildren(h("span", { class: "muted" }, "Pick a chat on the left, or start a new one.")); return; }
     const self = r.type === "dm" && r.name === C.name;
-    const sub = r.type === "group" ? (r.code ? "Invite code " + r.code + " · " : "") + r.members + " members" + (r.role === "owner" ? " · owner" : r.role === "admin" ? " · admin" : "") :
-      self ? "Message yourself" :
-      (r.display && r.display !== r.name ? "@" + r.name : "Direct message") + (r.bio ? " · " + r.bio : "");
+    let sub;
+    if (r.type === "group") {
+      sub = (r.code ? "Invite code " + r.code + " · " : "") + r.members + " members" + (r.role === "owner" ? " · owner" : r.role === "admin" ? " · admin" : "") + (prefOn("muted", r.id) ? " · muted" : "");
+    } else if (self) {
+      sub = "Message yourself";
+    } else {
+      const parts = [];
+      if (r.display && r.display !== r.name) parts.push("@" + r.name);
+      const pres = dmOnline(r) ? "online" : r.seen ? fmtSeen(r.seen) : "";
+      if (pres) parts.push(pres);
+      if (r.bio) parts.push(r.bio);
+      sub = parts.join(" · ") || "Direct message";
+    }
     const calls = r.type === "dm" && !self ? [
       h("button", { class: "iconbtn callicon", type: "button", title: "Voice call", "aria-label": "Voice call", onclick: () => startCall("audio") }, "📞"),
       h("button", { class: "iconbtn callicon", type: "button", title: "Video call", "aria-label": "Video call", onclick: () => startCall("video") }, "🎥")
@@ -1369,15 +1610,117 @@
       h("button", { class: "btn ghost sm", type: "button", onclick: openGroupInfo }, "Group info"),
       r.role === "owner" ? null : h("button", { class: "linkbtn danger", type: "button", id: "leaveBtn", onclick: leave }, "Leave")
     ) : null;
-    t.replaceChildren(
+    const pop = C.roomMenu === r.id ? roomMenuPop(r) : null;
+    t.replaceChildren(...[
       h("div", { class: "top-row" },
         h("button", { class: "btn ghost sm backbtn", type: "button", title: "Back to chats", "aria-label": "Back to chats", onclick: () => { C.cur = null; C.edit = null; C.menu = 0; render(); } }, "‹"),
-        avatar(r.avatar, r.name, "sm"),
+        avatar(r.avatar, r.name, "sm", dmOnline(r)),
         h("div", { class: "ttl" },
-          h("b", { title: labelOf(r) }, labelOf(r)),
+          h("b", { title: labelOf(r) }, labelOf(r) + (prefOn("pinned", r.id) ? " 📌" : "")),
           h("span", { class: "small muted", id: "chatInfo", title: sub }, sub)),
-        ...calls),
-      groupActions);
+        ...calls,
+        h("button", { class: "iconbtn", type: "button", title: "Search in chat", "aria-label": "Search in chat", "data-search-btn": "1", onclick: openSearch }, "🔍"),
+        h("button", { class: "iconbtn", type: "button", title: "Chat options", "aria-label": "Chat options", "data-room-menu": "1", "aria-expanded": String(C.roomMenu === r.id), onclick: e => { e.stopPropagation(); C.roomMenu = C.roomMenu === r.id ? "" : r.id; renderHead(); } }, "⋮")),
+      groupActions, pop
+    ].filter(Boolean));
+  }
+  function renderPins() {
+    const bar = $("#pinsBar"); if (!bar) return;
+    const r = C.rooms.find(x => x.id === C.cur);
+    const pins = r && Array.isArray(r.pins) ? r.pins : [];
+    if (!C.cur || !pins.length) { bar.hidden = true; bar.replaceChildren(); return; }
+    const p = pins[pins.length - 1];
+    bar.hidden = false;
+    bar.replaceChildren(
+      h("span", { class: "pin-ico", "aria-hidden": "true" }, "📌"),
+      h("button", { class: "pin-link", type: "button", title: "Jump to pinned message", onclick: () => jumpTo(p.s) }, h("b", {}, "Pinned"), " · " + (p.t || "Message")),
+      h("button", { class: "linkbtn", type: "button", onclick: () => unpinMessage(p) }, "Unpin"));
+  }
+  function renderReply() {
+    const bar = $("#replyBar"); if (!bar) return;
+    const r = C.reply;
+    bar.hidden = !r;
+    if (!r) { bar.replaceChildren(); return; }
+    bar.replaceChildren(
+      h("span", { class: "reply-meta" }, h("b", {}, "Replying to @" + r.u), h("span", { class: "small muted" }, " · " + (r.t || "Message"))),
+      h("button", { class: "linkbtn", type: "button", onclick: clearReply }, "Cancel"));
+  }
+  function renderFmt() {
+    const bar = $("#fmtBar"); if (!bar) return;
+    bar.hidden = !C.fmtOpen;
+    if (!C.fmtOpen) { bar.replaceChildren(); return; }
+    const b = (label, title, fn) => h("button", { class: "fmt-btn", type: "button", title, onclick: fn }, label);
+    bar.replaceChildren(
+      b("B", "Bold", () => fmtWrap("**", "**", "bold text")),
+      b("I", "Italic", () => fmtWrap("_", "_", "italic text")),
+      b("S", "Strikethrough", () => fmtWrap("~~", "~~", "struck text")),
+      b("</>", "Code", () => fmtWrap("`", "`", "code")),
+      b("❝", "Code block", () => fmtWrap("```\n", "\n```", "code block")),
+      h("span", { class: "small muted fmt-hint" }, "Wrap selected text, or tap to insert"));
+  }
+  function renderTypingLine() {
+    const el = $("#typingLine"); if (!el) return;
+    const names = C.cur ? typingNames(C.cur) : [];
+    if (!names.length) { el.hidden = true; el.textContent = ""; return; }
+    const r = C.rooms.find(x => x.id === C.cur);
+    el.hidden = false;
+    el.textContent = r && r.type === "group" && names.length > 1
+      ? names.slice(0, 3).map(n => "@" + n).join(", ") + (names.length > 3 ? " and others are typing…" : " are typing…")
+      : "@" + names[0] + " is typing…";
+  }
+  function closeSearch() {
+    clearTimeout(searchT); searchT = null;
+    C.searchOpen = false; C.searchBusy = false; C.searchErr = "";
+    renderSearch(); renderHead();
+  }
+  function renderSearch() {
+    const panel = $("#searchPanel"); if (!panel) return;
+    panel.hidden = !C.searchOpen;
+    if (!C.searchOpen) { panel.replaceChildren(); return; }
+    panel.replaceChildren(
+      h("div", { class: "search-row" },
+        h("input", { class: "in", id: "msgSearchIn", type: "search", placeholder: "Search messages in this chat", value: C.searchQ, autocomplete: "off", "aria-label": "Search messages",
+          oninput: e => { C.searchQ = e.target.value; clearTimeout(searchT); searchT = setTimeout(runSearch, 280); },
+          onkeydown: e => { if (e.key === "Escape") { e.preventDefault(); closeSearch(); } } }),
+        h("button", { class: "linkbtn", type: "button", onclick: closeSearch }, "Close")),
+      h("div", { class: "search-results", id: "searchResults" }));
+    renderSearchResults();
+  }
+  function renderSearchResults() {
+    const box = $("#searchResults"); if (!box) return;
+    if (C.searchBusy) { box.replaceChildren(h("p", { class: "small muted" }, "Searching…")); return; }
+    if (C.searchErr) { box.replaceChildren(h("p", { class: "small muted" }, C.searchErr)); return; }
+    const q = String(C.searchQ || "").trim();
+    if (!q) { box.replaceChildren(h("p", { class: "small muted" }, "Type a word to find messages in this chat.")); return; }
+    const list = C.searchRes || [];
+    if (!list.length) { box.replaceChildren(h("p", { class: "small muted" }, "No messages found.")); return; }
+    box.replaceChildren(...list.map(m => h("button", { class: "search-hit", type: "button", onclick: () => { const s = m.s; closeSearch(); jumpTo(s); } },
+      h("span", { class: "search-hit-meta" }, h("b", {}, "@" + m.u), " · " + fmtTime(m.ts)),
+      h("span", { class: "search-hit-text" }, previewOf(m).slice(0, 140)))));
+  }
+  async function runSearch() {
+    if (!C.token || !C.cur || !C.searchOpen) return;
+    const q = String(C.searchQ || "").trim();
+    if (!q) { C.searchRes = []; C.searchErr = ""; C.searchBusy = false; renderSearchResults(); return; }
+    const room = C.cur;
+    C.searchBusy = true; C.searchErr = ""; renderSearchResults();
+    try {
+      const j = await api({ action: "search", room, q });
+      if (room !== C.cur || !C.searchOpen) return;
+      C.searchRes = Array.isArray(j.msgs) ? j.msgs : [];
+    } catch (er) {
+      if (room !== C.cur) return;
+      C.searchErr = ERR[er.code] || "Could not search right now.";
+      C.searchRes = [];
+    } finally {
+      if (room === C.cur) { C.searchBusy = false; renderSearchResults(); }
+    }
+  }
+  function openSearch() {
+    if (!C.cur) return;
+    C.searchOpen = true; C.searchQ = ""; C.searchRes = []; C.searchErr = ""; C.searchBusy = false;
+    C.roomMenu = ""; renderHead(); renderSearch();
+    setTimeout(() => { const el = $("#msgSearchIn"); if (el) el.focus(); }, 30);
   }
   function mediaNode(m) {
     const url = safeBlob(m.url);
@@ -1387,15 +1730,74 @@
     if (m.kind === "file" && url) return h("a", { class: "filecard", href: url, target: "_blank", rel: "noopener noreferrer", download: m.name || "" }, h("span", { class: "fileico", "aria-hidden": "true" }, "📄"), h("span", { class: "filemeta" }, h("b", {}, m.name || "File"), h("span", { class: "small muted" }, fmtSize(m.size))));
     return h("div", { class: "mt" }, m.name || KIND_LABEL[m.kind] || "Attachment");
   }
+  function pollNode(m) {
+    const p = m.poll;
+    if (!p || !Array.isArray(p.opts)) return h("div", { class: "mt" }, "Poll");
+    const total = p.opts.reduce((a, o) => a + (Array.isArray(o.votes) ? o.votes.length : 0), 0);
+    const opts = p.opts.map((o, i) => {
+      const votes = Array.isArray(o.votes) ? o.votes : [];
+      const voted = votes.includes(C.name);
+      const pct = total ? Math.round(votes.length * 100 / total) : 0;
+      return h("button", { class: "poll-opt" + (voted ? " voted" : ""), type: "button", disabled: C.voteBusy === m.s, onclick: () => votePoll(m, i) },
+        h("span", { class: "poll-fill", style: "width:" + pct + "%", "aria-hidden": "true" }),
+        h("span", { class: "poll-opt-label" }, (voted ? "✓ " : "") + o.t),
+        h("span", { class: "poll-count" }, String(votes.length) + (total ? " · " + pct + "%" : "")));
+    });
+    return h("div", { class: "poll-card" },
+      h("b", { class: "poll-q" }, "📊 " + p.q),
+      opts,
+      h("span", { class: "small muted poll-total" }, total ? total + " vote" + (total === 1 ? "" : "s") + " · tap to vote" : "No votes yet · tap to vote"));
+  }
+  function reactionBar(m) {
+    const r = m.reactions && typeof m.reactions === "object" ? m.reactions : null;
+    if (!r) return null;
+    const list = [];
+    for (const e of Object.keys(r)) {
+      const users = Array.isArray(r[e]) ? r[e] : [];
+      if (!users.length) continue;
+      const mine = users.includes(C.name);
+      list.push(h("button", { class: "react-chip" + (mine ? " mine" : ""), type: "button", title: users.map(u => "@" + u).join(", "), "aria-pressed": String(mine), onclick: () => toggleReaction(m, e) }, e + " " + users.length));
+    }
+    return list.length ? list : null;
+  }
+  function ticksFor(m, r) {
+    if (!r || m.u !== C.name || m.deleted) return null;
+    let read = false;
+    if (r.type === "dm") read = Number((r.reads || {})[r.name] || 0) >= m.s;
+    else read = Object.keys(r.reads || {}).some(u => u !== C.name && Number(r.reads[u] || 0) >= m.s);
+    return h("span", { class: "ticks" + (read ? " read" : ""), title: read ? "Read" : "Sent" }, read ? "✓✓" : "✓");
+  }
   function msgActionMenu(m) {
-    const del = C.delConfirm === m.s;
-    return h("div", { class: "msg-menu" + (C.menuBelow ? " below" : ""), role: "menu" },
-      del
-        ? [h("p", { class: "small", style: "margin:2px 4px 6px" }, "Delete this message?"),
-           h("button", { class: "linkbtn danger", type: "button", onclick: () => deleteMsg(m) }, "Delete"),
-           h("button", { class: "linkbtn", type: "button", onclick: () => { C.delConfirm = 0; renderMsgs(); } }, "Cancel")]
-        : [h("button", { class: "linkbtn", type: "button", onclick: () => beginEdit(m) }, (m.kind && m.kind !== "text") ? (m.t ? "Edit caption" : "Add caption") : "Edit"),
-           h("button", { class: "linkbtn danger", type: "button", onclick: () => { C.delConfirm = m.s; renderMsgs(); } }, "Delete")]);
+    const del = C.delConfirm === m.s, mine = m.u === C.name, deleted = !!m.deleted;
+    if (del) {
+      return h("div", { class: "msg-menu" + (C.menuBelow ? " below" : ""), role: "menu" },
+        h("p", { class: "small", style: "margin:2px 4px 6px" }, "Delete this message for everyone?"),
+        h("button", { class: "linkbtn danger", type: "button", onclick: () => deleteMsg(m) }, "Delete"),
+        h("button", { class: "linkbtn", type: "button", onclick: () => { C.delConfirm = 0; renderMsgs(); } }, "Cancel"));
+    }
+    const item = (label, fn, cls) => h("button", { class: "linkbtn " + (cls || ""), type: "button", onclick: fn }, label);
+    const picker = C.reactFor === m.s ? h("div", { class: "react-pick" }, REACTIONS.map(e => {
+      const on = Array.isArray((m.reactions || {})[e]) && m.reactions[e].includes(C.name);
+      return h("button", { class: "react-opt" + (on ? " on" : ""), type: "button", title: "React " + e, "aria-label": "React " + e, onclick: () => toggleReaction(m, e) }, e);
+    })) : null;
+    const rows = [];
+    if (deleted) {
+      rows.push(item("Delete for me", () => deleteForMe(m), "danger"));
+    } else {
+      rows.push(item("😊 React", () => { C.reactFor = C.reactFor === m.s ? 0 : m.s; C.delConfirm = 0; renderMsgs(); }));
+      rows.push(item("↩ Reply", () => setReply(m)));
+      rows.push(item("➡ Forward", () => openForward(m)));
+      if (m.t) rows.push(item("⧉ Copy text", () => copyMsg(m)));
+      const pinned = m.s && ((C.rooms.find(x => x.id === C.cur) || {}).pins || []).some(p => p.s === m.s);
+      rows.push(item(pinned ? "📌 Unpin message" : "📌 Pin message", () => pinMessage(m)));
+      if (mine) {
+        rows.push(item((m.kind && m.kind !== "text") ? "Edit caption" : "Edit", () => beginEdit(m)));
+        rows.push(item("Delete for everyone", () => { C.delConfirm = m.s; renderMsgs(); }, "danger"));
+      }
+      rows.push(item("Delete for me", () => deleteForMe(m), "danger"));
+      rows.push(item("ⓘ Message info", () => { C.infoMsg = m.s; C.menu = 0; C.reactFor = 0; render(); }));
+    }
+    return h("div", { class: "msg-menu" + (C.menuBelow ? " below" : "") + (picker ? " has-picker" : ""), role: "menu" }, picker, ...rows);
   }
   function renderMsgs(force) {
     const box = $("#msgs"); if (!box) return;
@@ -1403,27 +1805,273 @@
     if (!C.cur) { box.replaceChildren(h("div", { class: "empty" }, h("b", {}, "No chat open"), "Your messages show here.")); $("#chatForm").hidden = true; return; }
     $("#chatForm").hidden = false;
     const r = C.rooms.find(x => x.id === C.cur), group = r && r.type === "group";
-    const list = [...C.msgs.values()].sort((a, b) => a.s - b.s);
+    const hiddenSet = new Set(hiddenIds(C.cur));
+    const list = [...C.msgs.values()].filter(m => m && !hiddenSet.has(m.s)).sort((a, b) => a.s - b.s);
     if (!list.length) { box.replaceChildren(h("div", { class: "empty" }, h("b", {}, "No messages yet"), "Say hello.")); return; }
     box.replaceChildren(...list.map(m => {
-      const mine = m.u === C.name, media = m.kind && m.kind !== "text", deleted = !!m.deleted;
+      const mine = m.u === C.name, deleted = !!m.deleted;
+      const media = m.kind && m.kind !== "text" && m.kind !== "poll";
+      const rep = m.replyTo && !deleted ? h("button", { class: "reply-quote", type: "button", title: "Jump to replied message", onclick: () => jumpTo(m.replyTo.s) },
+        h("b", {}, "@" + m.replyTo.u), h("span", {}, " " + (m.replyTo.t || "Message"))) : null;
+      let body;
+      if (deleted) body = h("div", { class: "mt deleted-text" }, "This message was deleted");
+      else if (m.sticker) body = h("div", { class: "sticker-big", "aria-label": "Sticker" }, m.t || "");
+      else if (m.kind === "poll" && m.poll) body = pollNode(m);
+      else body = [media ? mediaNode(m) : null, m.t ? h("div", { class: "mt" }, formatText(m.t)) : null];
       const foot = h("div", { class: "msg-foot" },
         m.editedAt && !deleted ? h("span", { class: "edited" }, "edited") : null,
         h("span", { class: "stamp" }, fmtTime(m.ts)),
-        mine && !deleted ? h("button", { class: "msg-more", type: "button", "data-msg-more": "1", title: "Message actions", "aria-label": "Message actions", "aria-expanded": String(C.menu === m.s), onclick: e => {
+        ticksFor(m, r),
+        h("button", { class: "msg-more", type: "button", "data-msg-more": "1", title: "Message actions", "aria-label": "Message actions", "aria-expanded": String(C.menu === m.s), onclick: e => {
           e.stopPropagation();
-          if (C.menu === m.s) { C.menu = 0; renderMsgs(); return; }
-          const box = $("#msgs"), br = box ? box.getBoundingClientRect() : null, er = e.currentTarget.getBoundingClientRect();
-          C.menuBelow = !!(br && er.top - br.top < 140);
-          C.menu = m.s; C.delConfirm = 0; renderMsgs();
-        } }, "⋯") : null);
-      return h("div", { class: "msg " + (mine ? "me" : "them") + (deleted ? " deleted" : "") },
+          if (C.menu === m.s) { C.menu = 0; C.reactFor = 0; renderMsgs(); return; }
+          const mb = $("#msgs"), br = mb ? mb.getBoundingClientRect() : null, er = e.currentTarget.getBoundingClientRect();
+          C.menuBelow = !!(br && er.top - br.top < 180);
+          C.menu = m.s; C.delConfirm = 0;
+          if (C.reactFor !== m.s) C.reactFor = 0;
+          renderMsgs();
+        } }, "⋯"));
+      const reacts = reactionBar(m);
+      return h("div", { class: "msg " + (mine ? "me" : "them") + (deleted ? " deleted" : "") + (m.sticker ? " sticker" : "") + (C.highlight === m.s ? " highlight" : ""), "data-s": String(m.s) },
         (group && !mine) ? h("span", { class: "who" }, "@" + m.u) : null,
-        deleted ? h("div", { class: "mt deleted-text" }, "This message was deleted") : [media ? mediaNode(m) : null, m.t ? h("div", { class: "mt" }, m.t) : null],
+        (m.fwd && !deleted) ? h("span", { class: "fwd-tag" }, "↪ Forwarded") : null,
+        rep, body,
+        reacts ? h("div", { class: "reactions" }, reacts) : null,
         foot,
-        C.menu === m.s && mine && !deleted ? msgActionMenu(m) : null);
+        C.menu === m.s ? msgActionMenu(m) : null);
     }));
     if (force || near) box.scrollTop = box.scrollHeight;
+    if (C.highlight) {
+      const s = C.highlight, target = box.querySelector('[data-s="' + s + '"]');
+      if (target) { try { target.scrollIntoView({ block: "center" }); } catch (e) {} }
+      clearTimeout(highlightT);
+      highlightT = setTimeout(() => {
+        if (C.highlight === s) { C.highlight = 0; const el = box.querySelector('[data-s="' + s + '"]'); if (el) el.classList.remove("highlight"); }
+      }, 2000);
+    }
+  }
+
+  /* ---------- chat features: reactions, replies, pins, forward, polls, presence ---------- */
+  function previewOfMsg(m) { return previewOf(m); }
+  function jumpTo(s) {
+    if (!s || !C.msgs.has(s)) { toast("That message is not loaded here."); return; }
+    C.highlight = s; renderMsgs(true);
+  }
+  function setReply(m) {
+    C.reply = { s: m.s, u: m.u, t: previewOf(m).slice(0, 160) };
+    C.menu = 0; C.reactFor = 0; C.delConfirm = 0; renderReply(); renderMsgs();
+    const t = $("#chatIn"); if (t) t.focus();
+  }
+  function clearReply() { C.reply = null; renderReply(); }
+  function copyMsg(m) {
+    const text = String(m.t || previewOf(m));
+    const done = () => { C.menu = 0; renderMsgs(); toast("Copied to clipboard."); };
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) { navigator.clipboard.writeText(text).then(done).catch(() => toast("Could not copy.")); return; }
+    } catch (e) {}
+    try {
+      const ta = h("textarea", { style: "position:fixed;left:-9999px;top:0" }, text);
+      document.body.append(ta); ta.select(); document.execCommand("copy"); ta.remove(); done();
+    } catch (e) { toast("Could not copy."); }
+  }
+  async function toggleReaction(m, emoji) {
+    if (!m || m.deleted || !C.cur) return;
+    try {
+      const j = await api({ action: "react", room: C.cur, s: m.s, emoji });
+      if (j && j.msg) C.msgs.set(m.s, j.msg);
+      C.menu = 0; C.reactFor = 0; renderMsgs();
+    } catch (er) { say(er); }
+  }
+  async function votePoll(m, idx) {
+    if (!m || m.deleted || !C.cur || C.voteBusy) return;
+    C.voteBusy = m.s; renderMsgs();
+    try {
+      const j = await api({ action: "vote", room: C.cur, s: m.s, idx });
+      if (j && j.msg) C.msgs.set(m.s, j.msg);
+    } catch (er) { say(er); }
+    finally { C.voteBusy = 0; renderMsgs(); }
+  }
+  async function pinMessage(m) {
+    if (!m || !C.cur) return;
+    try {
+      const j = await api({ action: "pin", room: C.cur, s: m.s });
+      const r = C.rooms.find(x => x.id === C.cur);
+      if (r) r.pins = Array.isArray(j.pins) ? j.pins : [];
+      C.menu = 0; C.reactFor = 0;
+      const pinned = (r && r.pins || []).some(p => p.s === m.s);
+      renderPins(); renderMsgs(); toast(pinned ? "Message pinned." : "Message unpinned.");
+    } catch (er) { say(er); }
+  }
+  async function unpinMessage(p) {
+    if (!p || !C.cur) return;
+    try {
+      const j = await api({ action: "pin", room: C.cur, s: p.s });
+      const r = C.rooms.find(x => x.id === C.cur);
+      if (r) r.pins = Array.isArray(j.pins) ? j.pins : [];
+      renderPins(); renderMsgs(); toast("Message unpinned.");
+    } catch (er) { say(er); }
+  }
+  function deleteForMe(m) {
+    if (!m || !C.cur) return;
+    hideMessage(C.cur, m.s);
+    C.menu = 0; C.reactFor = 0; C.delConfirm = 0;
+    renderMsgs(); toast("Hidden for you.");
+  }
+  function toggleRoomPref(kind) {
+    const id = C.cur; if (!id) return;
+    togglePref(kind, id);
+    C.roomMenu = "";
+    const label = kind === "muted" ? (prefOn(kind, id) ? "Chat muted." : "Chat unmuted.") :
+      kind === "pinned" ? (prefOn(kind, id) ? "Chat pinned to top." : "Chat unpinned.") :
+      (prefOn(kind, id) ? "Chat archived." : "Chat unarchived.");
+    render(); toast(label);
+  }
+  function fmtWrap(before, after, placeholder) {
+    const t = $("#chatIn"); if (!t) return;
+    const s = t.selectionStart == null ? t.value.length : t.selectionStart;
+    const e = t.selectionEnd == null ? s : t.selectionEnd;
+    const sel = t.value.slice(s, e) || placeholder || "text";
+    t.value = t.value.slice(0, s) + before + sel + after + t.value.slice(e);
+    if (C.edit) C.edit.draft = t.value;
+    t.focus();
+    const pos = s + before.length + sel.length + after.length;
+    try { t.setSelectionRange(pos, pos); } catch (err) {}
+  }
+  function openPoll() {
+    if (C.edit) { toast("Cancel editing first."); return; }
+    if (!C.cur) return;
+    C.pollOpen = true; C.pollDraft = { q: "", opts: ["", ""] }; C.pollError = ""; C.pollBusy = false;
+    C.emoji = false; C.roomMenu = ""; C.menu = 0;
+    render();
+    setTimeout(() => { const el = $("#pollQ"); if (el) el.focus(); }, 30);
+  }
+  function closePoll() {
+    if (C.pollBusy) return;
+    C.pollOpen = false; C.pollDraft = null; C.pollError = ""; render();
+  }
+  function pollModal() {
+    const d = C.pollDraft || { q: "", opts: ["", ""] };
+    const opts = Array.isArray(d.opts) ? d.opts : ["", ""];
+    const addOpt = () => {
+      if (opts.length >= 10) return;
+      d.opts = opts.concat("");
+      render();
+      setTimeout(() => { const el = $("#pollOpt-" + (d.opts.length - 1)); if (el) el.focus(); }, 30);
+    };
+    const removeOpt = i => {
+      if (d.opts.length <= 2) return;
+      d.opts = d.opts.filter((_, x) => x !== i); render();
+    };
+    return h("div", { class: "profile-overlay", role: "dialog", "aria-modal": "true", "aria-labelledby": "pollTitle", onclick: e => { if (e.target === e.currentTarget) closePoll(); } },
+      h("form", { class: "profile-card poll-modal", onsubmit: submitPoll },
+        h("div", { class: "profile-head" },
+          h("h2", { id: "pollTitle" }, "Create a poll"),
+          h("button", { class: "iconbtn", type: "button", title: "Close", "aria-label": "Close poll", disabled: C.pollBusy, onclick: closePoll }, "✕")),
+        h("label", { class: "lbl", for: "pollQ" }, "Question"),
+        h("input", { class: "in", id: "pollQ", maxlength: "120", placeholder: "Ask a question…", value: d.q || "", autocomplete: "off", oninput: e => { d.q = e.target.value; } }),
+        h("div", { class: "poll-options" },
+          opts.map((o, i) => h("div", { class: "poll-opt-row" },
+            h("input", { class: "in", id: "pollOpt-" + i, maxlength: "80", placeholder: "Option " + (i + 1), value: o || "", autocomplete: "off", oninput: e => { d.opts[i] = e.target.value; } }),
+            opts.length > 2 ? h("button", { class: "linkbtn danger", type: "button", "aria-label": "Remove option " + (i + 1), onclick: () => removeOpt(i) }, "✕") : null))),
+        opts.length < 10 ? h("button", { class: "linkbtn add-opt", type: "button", onclick: addOpt }, "+ Add option") : null,
+        C.pollError ? h("p", { class: "small poll-err", role: "alert" }, C.pollError) : null,
+        h("div", { class: "profile-actions" },
+          h("button", { class: "btn ghost", type: "button", disabled: C.pollBusy, onclick: closePoll }, "Cancel"),
+          h("button", { class: "btn", type: "submit", disabled: C.pollBusy }, C.pollBusy ? "Creating…" : "Create poll"))));
+  }
+  async function submitPoll(e) {
+    e.preventDefault();
+    if (C.pollBusy || !C.cur) return;
+    const d = C.pollDraft || {};
+    const q = String(d.q || "").trim();
+    const opts = (d.opts || []).map(x => String(x || "").trim()).filter(Boolean);
+    if (q.length < 2) { C.pollError = "Add a question of at least 2 characters."; render(); return; }
+    if (opts.length < 2) { C.pollError = "Add at least two options."; render(); return; }
+    if (opts.length > 10) { C.pollError = "Polls can have up to 10 options."; render(); return; }
+    C.pollBusy = true; C.pollError = ""; render();
+    const room = C.cur;
+    try {
+      const j = await api({ action: "send", room, kind: "poll", poll: { q, opts } });
+      C.pollOpen = false; C.pollDraft = null; C.pollBusy = false;
+      if (C.cur === room) {
+        C.msgs.set(j.msg.s, j.msg);
+        const r = C.rooms.find(x => x.id === room);
+        if (r) { r.seq = Math.max(r.seq || 0, j.msg.s); r.last = { u: j.msg.u, t: previewOf(j.msg).slice(0, 80), ts: j.msg.ts }; }
+        markSeen(); renderList(); renderMsgs(true);
+      }
+      render(); toast("Poll created.");
+    } catch (er) {
+      C.pollBusy = false; C.pollError = ERR[er.code] || "Could not create the poll."; render();
+    }
+  }
+  function openForward(m) {
+    C.menu = 0; C.reactFor = 0; C.delConfirm = 0;
+    C.fwdMsg = m; C.fwdSel = []; C.fwdBusy = false; C.fwdError = "";
+    render();
+  }
+  function closeForward() {
+    if (C.fwdBusy) return;
+    C.fwdMsg = null; C.fwdSel = []; C.fwdError = ""; render();
+  }
+  function fwdModal() {
+    const m = C.fwdMsg; if (!m) return null;
+    const rooms = C.rooms.slice().sort((a, b) => (prefOn("pinned", b.id) ? 1 : 0) - (prefOn("pinned", a.id) ? 1 : 0));
+    return h("div", { class: "profile-overlay", role: "dialog", "aria-modal": "true", "aria-labelledby": "fwdTitle", onclick: e => { if (e.target === e.currentTarget) closeForward(); } },
+      h("div", { class: "profile-card fwd-modal" },
+        h("div", { class: "profile-head" },
+          h("h2", { id: "fwdTitle" }, "Forward message"),
+          h("button", { class: "iconbtn", type: "button", title: "Close", "aria-label": "Close forward", disabled: C.fwdBusy, onclick: closeForward }, "✕")),
+        h("div", { class: "fwd-preview" }, h("b", {}, "@" + m.u), h("span", {}, " " + previewOf(m).slice(0, 160))),
+        C.fwdError ? h("p", { class: "small poll-err", role: "alert" }, C.fwdError) : null,
+        rooms.length ? h("ul", { class: "fwd-list" }, rooms.map(r => h("li", {},
+          h("button", { class: "fwd-room", type: "button", disabled: C.fwdBusy, onclick: () => forwardTo(r.id) },
+            avatar(r.avatar, r.name, "sm"),
+            h("span", { class: "rt" }, h("b", {}, labelOf(r)), h("span", { class: "small muted" }, r.type === "group" ? r.members + " members" : "@" + r.name === "@" + C.name ? "Message yourself" : "Direct message")),
+            h("span", { class: "fwd-go" }, C.fwdBusy ? "…" : "Send"))))) : h("p", { class: "muted" }, "No chats to forward to yet."),
+        h("div", { class: "profile-actions" }, h("button", { class: "btn ghost", type: "button", disabled: C.fwdBusy, onclick: closeForward }, "Cancel"))));
+  }
+  async function forwardTo(roomId) {
+    if (C.fwdBusy || !C.fwdMsg || !C.cur) return;
+    const m = C.fwdMsg, from = C.cur;
+    C.fwdBusy = true; C.fwdError = ""; render();
+    try {
+      const j = await api({ action: "forward", room: from, to: roomId, s: m.s });
+      C.fwdBusy = false; C.fwdMsg = null;
+      if (roomId === from && C.cur === from) {
+        C.msgs.set(j.msg.s, j.msg);
+        const r = C.rooms.find(x => x.id === from);
+        if (r) { r.seq = Math.max(r.seq || 0, j.msg.s); r.last = { u: j.msg.u, t: previewOf(j.msg).slice(0, 80), ts: j.msg.ts }; }
+        markSeen(); renderList(); renderMsgs(true);
+      } else {
+        refreshRooms().catch(() => {});
+      }
+      render(); toast("Message forwarded.");
+    } catch (er) {
+      C.fwdBusy = false; C.fwdError = ERR[er.code] || "Could not forward this message."; render();
+    }
+  }
+  function infoModal() {
+    const m = C.msgs.get(C.infoMsg);
+    if (!m) { C.infoMsg = 0; return null; }
+    const r = C.rooms.find(x => x.id === C.cur) || {};
+    const reads = r.reads && typeof r.reads === "object" ? r.reads : {};
+    const readers = Object.keys(reads).filter(u => u !== C.name && Number(reads[u] || 0) >= m.s);
+    const isDM = r.type === "dm";
+    const readText = isDM
+      ? (readers.length ? "Read by @" + readers.join(", @") : "Not read yet")
+      : (readers.length ? "Read by " + readers.map(u => "@" + u).join(", ") : "Not read by anyone yet");
+    return h("div", { class: "profile-overlay", role: "dialog", "aria-modal": "true", "aria-labelledby": "infoTitle", onclick: e => { if (e.target === e.currentTarget) { C.infoMsg = 0; render(); } } },
+      h("div", { class: "profile-card info-card" },
+        h("div", { class: "profile-head" },
+          h("h2", { id: "infoTitle" }, "Message info"),
+          h("button", { class: "iconbtn", type: "button", title: "Close", "aria-label": "Close message info", onclick: () => { C.infoMsg = 0; render(); } }, "✕")),
+        h("div", { class: "info-preview" }, h("b", {}, "@" + m.u), h("p", { class: "small" }, previewOf(m).slice(0, 240))),
+        h("dl", { class: "info-list" },
+          h("dt", {}, "Sent"), h("dd", {}, fmtTime(m.ts)),
+          m.editedAt ? h("dt", {}, "Edited") : null, m.editedAt ? h("dd", {}, fmtTime(m.editedAt)) : null,
+          h("dt", {}, "Reactions"), h("dd", {}, Object.keys(m.reactions || {}).filter(e => (m.reactions[e] || []).length).map(e => e + " " + m.reactions[e].length).join(" · ") || "None"),
+          h("dt", {}, "Read receipts"), h("dd", {}, readText)),
+        h("div", { class: "profile-actions" }, h("button", { class: "btn ghost", type: "button", onclick: () => { C.infoMsg = 0; render(); } }, "Close"))));
   }
 
   /* ---------- start ---------- */
@@ -1485,10 +2133,12 @@
   }
   document.addEventListener("click", e => {
     const el = e.target instanceof Element ? e.target : null;
+    if (C.roomMenu && el && !el.closest(".main-top")) { C.roomMenu = ""; renderHead(); }
     if (C.menu && el && !el.closest(".msg-menu") && !el.closest("[data-msg-more]")) { C.menu = 0; C.delConfirm = 0; renderMsgs(); }
     if (!C.emoji) return;
     const p = $("#emojiPop");
-    if (p && el && !p.contains(el) && !el.closest("[data-emoji]")) { C.emoji = false; renderEmoji(); }
+    const path = e.composedPath ? e.composedPath() : [];
+    if (p && el && !path.includes(p) && !el.closest("[data-emoji]")) { C.emoji = false; renderEmoji(); }
   });
   document.addEventListener("keydown", e => {
     if (e.key !== "Escape") return;

@@ -1,7 +1,7 @@
 {
   "name": "Revise Desk",
   "short_name": "Revise",
-  "description": "Revise Desk study desk: focus timer, planner, built-in tutor, quizzes, learning games, streaks and class chat.",
+  "description": "Revise Desk study desk: focus timer, planner, built-in tutor, quizzes, real arcade games, streaks, XP and rich class chat.",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",
@@ -11,5 +11,6 @@
     { "src": "icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any maskable" },
     { "src": "icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable" },
     { "src": "icon.svg", "sizes": "any", "type": "image/svg+xml" }
-  ]
+  ],
+  "version": "1.12.0"
 }
