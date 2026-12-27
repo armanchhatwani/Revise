@@ -471,9 +471,9 @@
   function onNativeAuth(payload) {
     const p = payload || {};
     const credential = p.credential;
-    if (!credential) { toast("Google sign-in was cancelled."); return; }
     if (nativeAuthPending && p.requestId && nativeAuthPending.id && p.requestId !== nativeAuthPending.id) return;
     if (nativeAuthPending) { clearTimeout(nativeAuthPending.timer); nativeAuthPending = null; }
+    if (!credential) { toast("Google sign-in was cancelled."); return; }
     onGoogleCredential({ credential });
   }
   window.__revisedeskNativeAuth = onNativeAuth;
@@ -503,7 +503,7 @@
         }
       }, 10 * 60 * 1000)
     };
-    toast("Opening Google sign-in in your browser…");
+    toast("Opening Google sign-in…");
     if (!window.__REVISEDESK_OPEN_AUTH__(req.url, req.requestId)) {
       clearTimeout(nativeAuthPending.timer);
       nativeAuthPending = null;

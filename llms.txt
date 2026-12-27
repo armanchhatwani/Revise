@@ -14,7 +14,7 @@ Developer: Arman Chhatwani
 - Real arcade games: 2048, Snake, Memory Match and Tic-Tac-Toe, with best scores and XP.
 - Progress tracking, XP, and study streaks.
 - Optional rich chat: direct messages, groups, reactions, replies, forwarding, pinned messages, polls, voice notes, stickers, typing indicators, presence, read receipts, message search, mute/pin/archive and one-to-one calls. Username/password accounts, Google sign-in and guest mode are supported.
-- Real native apps: Android (.apk), Windows (.exe) and Linux (.deb).
+- Real native apps: Android (.apk), Windows (.exe) and Linux (.deb), with fast in-app Google sign-in and a browser fallback.
 
 ## Built-in Tutor
 
@@ -28,7 +28,9 @@ Revise Desk works in a web browser and as real native apps that bundle the study
 desk inside the app itself: an Android app (APK) hosted in a local WebView, a
 Windows Win32/WebView2 desktop app embedded in one portable EXE, and a Linux
 GTK 3/WebKit2GTK desktop app packaged as a DEB. Online features such as chat and
-Google sign-in connect securely to https://revisedesk.vercel.app/.
+Google sign-in connect securely to https://revisedesk.vercel.app/. In the native
+apps, Google sign-in opens in an in-app window and returns straight to the app,
+with an automatic browser fallback if Google blocks the embedded window.
 It is built with HTML, CSS, JavaScript, and a Node.js server for optional features.
 
 ## Important Pages
