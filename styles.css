@@ -1177,3 +1177,6 @@ body.calling { overflow: hidden; }
   .compose-row > .btn { order: 3; flex: none; min-height: 42px; }
   .compose-tools .iconbtn { width: 40px; min-height: 42px; flex: 1 1 0; max-width: 48px; }
 }
+
+/* Native apps already bundle the study desk; hide the web download card there. */
+html.native-app #get-app-card { display: none !important; }
