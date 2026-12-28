@@ -62,11 +62,15 @@
 
   const CALL = {
     pc: null, stream: null, remote: null, room: "", peer: "", peerAvatar: "", callId: "", media: "audio", role: "",
-    state: "idle", incoming: null, pendingIce: [], seen: new Set(), ringT: null, tickT: null, pushT: null, startedAt: 0,
+    state: "idle", incoming: null, pendingIce: [], seen: new Set(), ringT: null, tickT: null, pushT: null, notifyT: null, startedAt: 0,
     muted: false, camOff: false
   };
 
   const view = () => location.hash.slice(1) === "chat";
+  const nativeBackground = () => isNativeApp() && (document.hidden || window.__REVISEDESK_NATIVE_FOREGROUND__ === false);
+  const foregroundActive = () => !document.hidden && !(isNativeApp() && window.__REVISEDESK_NATIVE_FOREGROUND__ === false);
+  const appBackground = () => document.hidden || nativeBackground() || (isNativeApp() && typeof document.hasFocus === "function" && !document.hasFocus());
+  const nativeAlertsOn = () => isNativeApp() && !!C.pushOn;
   const ERR = {
     bad_name: "Usernames use 3 to 20 letters, numbers or underscores.", bad_password: "Password needs at least 6 characters.",
     name_taken: "That username is taken. Try another.", bad_login: "Wrong username or password.", rate_limited: "Too many tries. Wait a minute.",
@@ -139,6 +143,7 @@
 
   /* ---------- session ---------- */
   function resetTransient() {
+    stopNativeCallAlert();
     C.rooms = []; C.cur = null; C.msgs = new Map(); C.panel = ""; C.search = ""; C.edit = null; C.menu = 0; C.delConfirm = 0; C.ev = {}; C.profileOpen = false; C.pending = null;
     C.groupOpen = false; C.groupInfo = null; C.groupDraft = null; C.groupConfirm = ""; C.groupNew = ""; C.pushOn = false;
     C.typing = {}; C.reply = null; C.reactFor = 0; C.fwdMsg = null; C.fwdSel = []; C.fwdBusy = false; C.fwdError = "";
@@ -182,13 +187,17 @@
     for (const r of C.rooms) {
       const old = before.get(r.id);
       if (!old || !r.last || Number(r.seq) <= Number(old.seq) || r.last.u === C.name) continue;
-      if (r.id === C.cur && view() && !document.hidden) continue;
+      if (r.id === C.cur && view() && !appBackground()) continue;
       if (prefOn("muted", r.id) || prefOn("archived", r.id)) continue;
       const who = r.type === "group" ? (r.last.u || "Someone") : (r.display || r.name || "Someone");
       const title = r.type === "group" ? (r.name || "Group") : "New message from @" + who;
       const body = r.type === "group" ? who + ": " + (r.last.t || "") : (r.last.t || "");
-      if (document.hidden) {
-        if (!C.pushOn) NOTIFY.show(title, body, { tag: "room-" + r.id, data: { url: "./#chat", room: r.id } });
+      if (appBackground()) {
+        if (isNativeApp()) {
+          if (C.pushOn) NOTIFY.show(title, body, { tag: "room-" + r.id, data: { url: "./#chat", room: r.id } });
+        } else if (!C.pushOn) {
+          NOTIFY.show(title, body, { tag: "room-" + r.id, data: { url: "./#chat", room: r.id } });
+        }
       } else {
         toast(title + ": " + String(r.last.t || "").slice(0, 90));
         NOTIFY.beep("message");
@@ -308,14 +317,18 @@
        Firebase backend polls less often than the legacy Redis one. */
     const fast = C.backend !== "firebase";
     const msgMs = fast ? 3000 : 6000;
-    const listMs = () => fast ? (view() ? 8000 : 20000) : (view() ? 30000 : 90000);
+    const listMs = () => {
+      if (!foregroundActive() && nativeAlertsOn()) return fast ? 4000 : 6000;
+      return fast ? (view() ? 8000 : 20000) : (view() ? 30000 : 90000);
+    };
     const sigMs = busy => fast ? (busy ? 1200 : 2500) : (busy ? 1500 : 8000);
-    const loop = () => { if (view() && !document.hidden) poll(); pollT = setTimeout(loop, msgMs); };
-    const list = () => { if (!document.hidden) refreshRooms(); listT = setTimeout(list, listMs()); };
+    const loop = () => { if (view() && foregroundActive()) poll(); pollT = setTimeout(loop, msgMs); };
+    const list = () => { if (foregroundActive() || nativeAlertsOn()) refreshRooms(); listT = setTimeout(list, listMs()); };
     const sig = async () => {
       const busy = CALL.state !== "idle" || !!CALL.incoming;
-      /* Calls must ring even when the user is reading the tutor or planner. */
-      if (!document.hidden) await pollSignals();
+      /* Calls must ring even when the user is reading the tutor or planner,
+         and native apps keep checking for messages/calls in the background. */
+      if (foregroundActive() || nativeAlertsOn()) await pollSignals();
       sigT = setTimeout(sig, busy ? (fast ? 1200 : 2500) : sigMs(false));
     };
     pollT = setTimeout(loop, msgMs); listT = setTimeout(list, fast ? 8000 : 15000); sigT = setTimeout(sig, fast ? 1200 : 1500);
@@ -351,7 +364,17 @@
        the browser cannot create two push subscriptions for one device. */
     if (pushSyncing) return pushSyncing;
     pushSyncing = (async () => {
-      if (!C.token || !("Notification" in window) || Notification.permission !== "granted") { C.pushOn = false; return false; }
+      if (!C.token) { C.pushOn = false; return false; }
+      if (isNativeApp()) {
+        let ok = false;
+        try {
+          const n = window.__REVISEDESK_NOTIFY__;
+          ok = !!(n && n.supported() && NOTIFY.permission() === "granted");
+        } catch (e) { ok = false; }
+        C.pushOn = ok;
+        return ok;
+      }
+      if (!("Notification" in window) || Notification.permission !== "granted") { C.pushOn = false; return false; }
       const reg = await pushRegistration();
       if (!reg) { C.pushOn = false; return false; }
       try {
@@ -377,6 +400,7 @@
     return pushSyncing;
   }
   async function stopPush() {
+    if (isNativeApp()) { C.pushOn = false; return; }
     const token = C.token; if (!token) return;
     const reg = await pushRegistration();
     if (!reg) return;
@@ -392,6 +416,18 @@
   }
   async function enablePush() {
     if (!C.token) { toast("Sign in to chat or continue as guest first, then enable message alerts."); return false; }
+    if (isNativeApp()) {
+      let perm = "denied";
+      try { perm = await NOTIFY.request(); } catch (e) {}
+      if (perm !== "granted") {
+        toast(perm === "denied" ? "Notifications are blocked. Allow them in your device's notification settings." : "Notifications were not enabled.");
+        return false;
+      }
+      const ok = await syncPush();
+      if (ok) { startTimers(); render(); }
+      toast(ok ? "Message and call alerts are on while Revise Desk is open, even when minimized." : "Could not enable notifications on this device.");
+      return ok;
+    }
     if (isIOS() && !isStandalone()) { toast(iosPushHint); return false; }
     if (!("Notification" in window) || !("PushManager" in window)) {
       toast("This browser does not support background notifications.");
@@ -436,9 +472,9 @@
   }
   async function openPendingRoom() {
     const id = C.pendingRoom; if (!id || !C.token) return;
-    C.pendingRoom = "";
     if (!C.rooms.some(r => r.id === id)) { await refreshRooms(); }
     if (!C.rooms.some(r => r.id === id)) return;
+    C.pendingRoom = "";
     if (location.hash !== "#chat") location.hash = "chat";
     await openRoom(id);
   }
@@ -1271,8 +1307,39 @@
   function stopCallRingPush() {
     clearInterval(CALL.pushT); CALL.pushT = null;
   }
+  function stopNativeCallAlert() {
+    if (CALL.notifyT) { clearInterval(CALL.notifyT); CALL.notifyT = null; }
+  }
+  function showNativeCallNotification() {
+    if (!isNativeApp() || !C.pushOn || !CALL.incoming || !CALL.callId) return;
+    NOTIFY.show("Incoming " + (CALL.media === "video" ? "video" : "voice") + " call",
+      "@" + CALL.peer + " is calling you on Revise Desk.", {
+        tag: "call-" + CALL.callId,
+        requireInteraction: true,
+        data: { room: CALL.room, call: true, callId: CALL.callId, url: "./#chat" }
+      });
+  }
+  function syncNativeCallAlert() {
+    if (!isNativeApp() || !C.pushOn || !CALL.incoming) { stopNativeCallAlert(); return; }
+    if (appBackground()) {
+      showNativeCallNotification();
+      if (!CALL.notifyT) CALL.notifyT = setInterval(() => {
+        if (!CALL.incoming || !C.pushOn) { stopNativeCallAlert(); return; }
+        if (appBackground()) showNativeCallNotification();
+      }, 4000);
+    } else {
+      stopNativeCallAlert();
+      if (CALL.callId) NOTIFY.cancel("call-" + CALL.callId);
+    }
+  }
   async function clearCallNotification(callId) {
-    if (!callId || window.__REVISEDESK_NATIVE__ || !("serviceWorker" in navigator)) return;
+    if (!callId) return;
+    if (isNativeApp()) {
+      stopNativeCallAlert();
+      try { NOTIFY.cancel("call-" + callId); } catch (e) {}
+      return;
+    }
+    if (!("serviceWorker" in navigator)) return;
     try {
       const reg = await pushRegistration();
       if (!reg || !reg.getNotifications) return;
@@ -1364,6 +1431,7 @@
           if (CALL.incoming && CALL.callId === s.callId) { endCall({ notify: false, silent: true }); toast("Missed call."); }
         }, 45000);
         renderCall();
+        syncNativeCallAlert();
         try { const ring = window.NEO_RING || window.REVISE_RING; if (ring) ring.start(); } catch (e) {}
         if (!peerRoom.avatar) refreshRooms().then(() => {
           const r = C.rooms.find(x => x.id === CALL.room);
@@ -1426,11 +1494,12 @@
     const was = CALL.state, room = CALL.room, callId = CALL.callId, media = CALL.media;
     const notify = opts.notify !== false && was !== "idle" && !!room && !!callId;
     if (callId) clearCallNotification(callId);
+    stopNativeCallAlert();
     clearTimeout(CALL.ringT); clearInterval(CALL.tickT); stopCallRingPush(); CALL.ringT = null; CALL.tickT = null;
     try { const ring = window.NEO_RING || window.REVISE_RING; if (ring) ring.stop(); } catch (e) {}
     if (CALL.stream) { try { CALL.stream.getTracks().forEach(t => t.stop()); } catch (e) {} }
     if (CALL.pc) { try { CALL.pc.close(); } catch (e) {} }
-    Object.assign(CALL, { pc: null, stream: null, remote: null, room: "", peer: "", peerAvatar: "", callId: "", media: "audio", role: "", state: "idle", incoming: null, pendingIce: [], pushT: null, startedAt: 0, muted: false, camOff: false });
+    Object.assign(CALL, { pc: null, stream: null, remote: null, room: "", peer: "", peerAvatar: "", callId: "", media: "audio", role: "", state: "idle", incoming: null, pendingIce: [], pushT: null, notifyT: null, startedAt: 0, muted: false, camOff: false });
     renderCall();
     if (notify) postSignal(room, callId, media, "hangup");
     if (!opts.silent && was !== "idle") toast("Call ended.");
@@ -1564,7 +1633,9 @@
       h("section", { class: "chat-main", "aria-label": "Conversation" },
         h("div", { class: "main-top", id: "mainTop" }),
         !C.pushOn ? h("div", { class: "push-banner" },
-          h("span", {}, "🔔 Enable alerts so messages and calls reach you even when Revise Desk is closed."),
+          h("span", {}, isNativeApp()
+            ? "🔔 Enable alerts so messages and calls reach you while Revise Desk is open, even when it is minimized or in the background."
+            : "🔔 Enable alerts so messages and calls reach you even when Revise Desk is closed."),
           h("button", { class: "btn sm", type: "button", onclick: () => enablePush() }, "Enable")) : null,
         h("div", { class: "pins-bar", id: "pinsBar", hidden: true }),
         h("div", { class: "search-panel", id: "searchPanel", hidden: true }),
@@ -2150,15 +2221,62 @@
     try { NOTIFY.beep("message"); } catch (e) {}
   }
   window.addEventListener("hashchange", () => { if (view() && C.token) { refreshRooms(); poll(); pollSignals(); } });
-  document.addEventListener("visibilitychange", () => {
-    if (!document.hidden && C.token) {
-      refreshRooms(); if (view()) poll(); pollSignals(); openPendingRoom();
-      if ("Notification" in window && Notification.permission === "granted") {
-        const wasPush = C.pushOn;
-        syncPush().then(ok => { if (ok !== wasPush) render(); }).catch(() => {});
-      }
+  function refreshFromForeground() {
+    if (!C.token) return;
+    refreshRooms(); if (view()) poll(); pollSignals(); openPendingRoom();
+    if (isNativeApp()) {
+      const wasPush = C.pushOn;
+      syncPush().then(ok => {
+        if (ok !== wasPush) { render(); startTimers(); }
+      }).catch(() => {});
+    } else if ("Notification" in window && Notification.permission === "granted") {
+      const wasPush = C.pushOn;
+      syncPush().then(ok => { if (ok !== wasPush) render(); }).catch(() => {});
     }
+  }
+  function handleNativeForeground(visible) {
+    if (!visible) { if (CALL.incoming) syncNativeCallAlert(); return; }
+    refreshFromForeground();
+    if (CALL.incoming) syncNativeCallAlert();
+  }
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) refreshFromForeground();
+    if (CALL.incoming) syncNativeCallAlert();
   });
+  window.addEventListener("revisedesk-native-resume", () => handleNativeForeground(true));
+  window.addEventListener("revisedesk-native-visibility", e => {
+    handleNativeForeground(!!(e && e.detail && e.detail.visible));
+  });
+  if (window.__REVISEDESK_NOTIFY__ && typeof NOTIFY.onChange === "function") {
+    NOTIFY.onChange(() => {
+      if (!C.token) return;
+      const wasPush = C.pushOn;
+      syncPush().then(ok => {
+        if (ok !== wasPush) { render(); startTimers(); }
+        if (CALL.incoming) syncNativeCallAlert();
+      }).catch(() => {});
+    });
+  }
+  if (typeof NOTIFY.onClick === "function") {
+    NOTIFY.onClick(payload => {
+      payload = payload && typeof payload === "object" ? payload : {};
+      const room = String(payload.room || "");
+      if (room) {
+        C.pendingRoom = room;
+        if (location.hash !== "#chat") location.hash = "chat";
+        if (C.token) openPendingRoom();
+        return;
+      }
+      const url = String(payload.url || "");
+      const m = url.match(/#([a-z]+)/i);
+      if (m && m[1]) {
+        const h = m[1].toLowerCase();
+        if ((h === "chat" || h === "today" || h === "settings") && location.hash !== "#" + h) location.hash = h;
+        return;
+      }
+      if (C.token) handleOpenRoom("");
+    });
+  }
   let lastPushKey = "", lastPushAt = 0, lastOpenKey = "", lastOpenAt = 0;
   function handlePushMessage(payload) {
     const now = Date.now(), key = JSON.stringify(payload || {});
@@ -2201,6 +2319,7 @@
   });
   async function testPush() {
     if (!C.token) return { ok: false, signedOut: true };
+    if (isNativeApp()) return { ok: true, native: true, sent: 0, devices: 0 };
     try {
       const j = await api({ action: "pushTest" });
       if (j && j.ok && j.sent === 0 && j.devices > 0) {

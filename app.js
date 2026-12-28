@@ -110,12 +110,21 @@ function setRingtone(id) {
   return ok;
 }
 
-/* ---------- browser notifications ---------- */
+/* ---------- browser / native notifications ---------- */
 const NOTIFY = (() => {
   const AC = window.AudioContext || window.webkitAudioContext;
   let ctx = null;
-  const supported = () => typeof Notification !== "undefined";
-  const permission = () => supported() ? Notification.permission : "unsupported";
+  const nativeBridge = () => window.__REVISEDESK_NOTIFY__ || null;
+  const isNative = () => !!nativeBridge();
+  const supported = () => {
+    const n = nativeBridge();
+    return n ? n.supported() : typeof Notification !== "undefined";
+  };
+  const permission = () => {
+    const n = nativeBridge();
+    if (n) return n.permission();
+    return supported() ? Notification.permission : "unsupported";
+  };
   function ensure() {
     if (!AC) return null;
     if (!ctx) ctx = new AC();
@@ -146,11 +155,24 @@ const NOTIFY = (() => {
     }
   }
   async function request() {
+    const n = nativeBridge();
+    if (n) {
+      try { return await n.request(); } catch (e) { return "denied"; }
+    }
     if (!supported()) return "unsupported";
     try { return await Notification.requestPermission(); }
     catch (e) { return "denied"; }
   }
+  async function cancel(tag) {
+    const n = nativeBridge();
+    if (!n || !tag) return;
+    try { n.cancel(tag); } catch (e) {}
+  }
   async function show(title, body, opts) {
+    const n = nativeBridge();
+    if (n) {
+      try { return await n.show(title, body, opts || {}); } catch (e) { return false; }
+    }
     if (!supported() || Notification.permission !== "granted") return false;
     opts = opts || {};
     const base = new URL("./", location.href).href;
@@ -177,6 +199,13 @@ const NOTIFY = (() => {
     }
   }
   const statusText = () => {
+    if (isNative()) {
+      const p = permission();
+      if (p === "unsupported") return "Notifications are not available in this app build. Timer and call sounds still play while Revise Desk is open.";
+      if (p === "granted") return "Notifications are on. Message and call alerts arrive through your device's notifications while Revise Desk is open, including when it is minimized or in the background; focus timer alerts ring while Revise Desk is open and catch up when you return.";
+      if (p === "denied") return "Notifications are blocked for Revise Desk. Allow them in your device's notification settings, then reopen the app or check Settings again.";
+      return "Notifications are off. Tap Enable notifications so messages, calls and focus alerts can reach you while Revise Desk is open.";
+    }
     if (!supported()) return "This browser does not support notifications. Timer and call sounds still play while the app is open.";
     if (Notification.permission === "granted") return "Notifications are on. Message and call alerts can arrive even when Revise Desk is closed; focus timer alerts ring while Revise Desk is open and catch up when you return.";
     if (Notification.permission === "denied") return "Notifications are blocked for this site. Allow them in your browser's site settings, then reload.";
@@ -185,9 +214,17 @@ const NOTIFY = (() => {
   /* Create and unlock the audio context on the first interaction. Creating
      it only when the first message arrives is too late: mobile browsers block
      audio that was not started by a tap, so the alert stayed silent. */
+  function onChange(fn) {
+    const n = nativeBridge();
+    if (n && typeof n.onChange === "function") { try { n.onChange(fn); } catch (e) {} }
+  }
+  function onClick(fn) {
+    const n = nativeBridge();
+    if (n && typeof n.onClick === "function") { try { n.onClick(fn); } catch (e) {} }
+  }
   document.addEventListener("pointerdown", () => { ensure(); }, { passive: true });
   document.addEventListener("keydown", () => { ensure(); });
-  return { supported, permission, request, show, beep, statusText };
+  return { supported, permission, request, show, cancel, beep, statusText, onChange, onClick, native: isNative };
 })();
 window.NEO_NOTIFY = NOTIFY;
 window.REVISE_NOTIFY = NOTIFY;
@@ -1495,7 +1532,7 @@ function renderNotifySettings() {
   if (btn) {
     const p = NOTIFY.permission();
     btn.disabled = p === "unsupported" || p === "denied";
-    btn.textContent = p === "granted" ? "Notifications on" : p === "denied" ? "Blocked by browser" : "Enable notifications";
+    btn.textContent = p === "granted" ? "Notifications on" : p === "denied" ? (NOTIFY.native() ? "Blocked in device settings" : "Blocked by browser") : "Enable notifications";
   }
 }
 function renderSettings() {
@@ -1508,6 +1545,7 @@ function renderAll() { renderSubjects(); renderToday(); renderTasks(); renderPro
 
 /* ---------- events ---------- */
 function init() {
+  NOTIFY.onChange(renderNotifySettings);
   $("#durChips").replaceChildren(...[15, 25, 45, 60].map(m => h("button", { class: "chip", type: "button", "data-m": m, onclick: () => { if (T.started) return; T.dur = T.left = m * 60000; S.focusMin = m; save(); renderTimer(); renderSettings(); } }, m + " min")));
   T.dur = T.left = (S.focusMin || 25) * 60000;
   $("#subjectIn").value = S.lastSubject || "";
@@ -1546,10 +1584,11 @@ function init() {
   });
   $("#ringTest").addEventListener("click", () => RING.preview(RING.choice()));
   async function enableNotifications() {
+    const native = NOTIFY.native();
     const p = await NOTIFY.request();
     renderNotifySettings();
     if (p !== "granted") {
-      toast(p === "denied" ? "Notifications are blocked. Allow them in your browser's site settings." : "Notifications were not enabled.");
+      toast(p === "denied" ? (native ? "Notifications are blocked. Allow them in your device's notification settings." : "Notifications are blocked. Allow them in your browser's site settings.") : "Notifications were not enabled.");
       return;
     }
     NOTIFY.beep("message");
@@ -1557,6 +1596,10 @@ function init() {
     const chatPush = window.NEO_CHAT_PUSH || window.REVISE_CHAT_PUSH;
     if (chatPush) {
       try { push = await chatPush(); } catch (e) { push = false; }
+    }
+    if (native) {
+      toast(push ? "Notifications are on. Messages and calls alert you while Revise Desk is open, even when minimized." : "Notifications are on. Sign in to Chat (or continue as guest) to get message alerts while Revise Desk is open.");
+      return;
     }
     toast(push ? "Background alerts are on. Messages and calls can arrive even when Revise Desk is closed." : "Local alerts are on. Sign in to Chat (or use guest mode) to get message alerts when Revise Desk is closed. Focus timer alarms ring while Revise Desk is open.");
   }
@@ -1566,6 +1609,10 @@ function init() {
     NOTIFY.beep("message");
     const ok = await NOTIFY.show("Revise Desk test alert", "Messages, calls and focus timers will look like this. Check your phone's sound and notification settings.", { tag: "test-alert" });
     if (!ok) { toast("Could not show a notification. Check browser permission."); return; }
+    if (NOTIFY.native()) {
+      toast("Test notification sent. If you do not see it, check your device's sound and notification settings.");
+      return;
+    }
     let push = null;
     const testPush = window.NEO_CHAT_TEST_PUSH || window.REVISE_CHAT_TEST_PUSH;
     if (testPush) {
