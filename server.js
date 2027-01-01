@@ -30,6 +30,7 @@ const AI = require("./api/ai.js");
 const CHAT = require("./api/chat.js");
 const UPLOAD = require("./api/upload.js");
 const FILE = require("./api/file.js");
+const VERSION = require("./api/version.js");
 
 const MIME = {
   ".html": "text/html; charset=utf-8",
@@ -49,7 +50,7 @@ const MIME = {
 };
 /* Only these files are public. Server code, config and API handlers stay private. */
 const PUBLIC = new Set([
-  "index.html", "styles.css", "app.js", "bank.js", "chat.js", "native.js",
+  "index.html", "styles.css", "native.css", "app.js", "bank.js", "chat.js", "native.js",
   "native-auth.html", "native-auth.js", "about.html", "download.html",
   "facts1.js", "facts2.js", "facts3.js", "tutor-kb.js", "tutor-concepts.js",
   "tutor-extra.js", "tutor-math.js", "tutor.js", "sw.js", "manifest.webmanifest",
@@ -131,6 +132,7 @@ const server = http.createServer(async (req, res) => {
     if (pathname === "/api/chat" || pathname === "/api/chat/") return await api(req, res, CHAT);
     if (pathname === "/api/upload" || pathname === "/api/upload/") return await api(req, res, UPLOAD);
     if (pathname === "/api/file" || pathname === "/api/file/") return await api(req, res, FILE);
+    if (pathname === "/api/version" || pathname === "/api/version/") return await api(req, res, VERSION);
     if (pathname.startsWith("/api/")) return fail(res, 404, "Not found");
     if (req.method !== "GET" && req.method !== "HEAD") return fail(res, 405, "Method not allowed");
     Promise.resolve(staticFile(req, res, pathname));

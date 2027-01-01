@@ -114,6 +114,7 @@ function setRingtone(id) {
 const NOTIFY = (() => {
   const AC = window.AudioContext || window.webkitAudioContext;
   let ctx = null;
+  let alertAudio = null;
   const nativeBridge = () => window.__REVISEDESK_NOTIFY__ || null;
   const isNative = () => !!nativeBridge();
   const supported = () => {
@@ -127,22 +128,45 @@ const NOTIFY = (() => {
   };
   function ensure() {
     if (!AC) return null;
-    if (!ctx) ctx = new AC();
-    if (ctx.state === "suspended") ctx.resume().catch(() => {});
+    if (!ctx) {
+      try { ctx = new AC(); } catch (e) { ctx = null; return null; }
+    }
+    if (ctx.state === "suspended" && typeof ctx.resume === "function") {
+      try { const p = ctx.resume(); if (p && p.catch) p.catch(() => {}); } catch (e) {}
+    }
     return ctx;
   }
-  function tone(at, freq, dur, gain, type) {
-    const c = ensure(); if (!c) return;
-    const o = c.createOscillator(), g = c.createGain();
-    o.type = type || "sine"; o.frequency.setValueAtTime(freq, at);
-    g.gain.setValueAtTime(0.0001, at);
-    g.gain.exponentialRampToValueAtTime(gain || 0.12, at + 0.02);
-    g.gain.exponentialRampToValueAtTime(0.0001, at + dur);
-    o.connect(g).connect(c.destination); o.start(at); o.stop(at + dur + 0.05);
+  function alertSrc() {
+    try { return new URL("alert.wav", document.baseURI || location.href).href; } catch (e) { return "alert.wav"; }
   }
-  function beep(kind) {
-    const c = ensure(); if (!c) return;
+  function preloadAlert() {
+    if (!alertAudio) {
+      try {
+        alertAudio = new Audio(alertSrc());
+        alertAudio.preload = "auto";
+      } catch (e) { alertAudio = null; }
+    }
+    return alertAudio;
+  }
+  function playWavFallback() {
+    try {
+      const a = preloadAlert();
+      if (!a) return;
+      try { a.currentTime = 0; } catch (e) {}
+      const p = a.play();
+      if (p && typeof p.catch === "function") p.catch(() => {});
+    } catch (e) {}
+  }
+  function scheduleTones(c, kind) {
     const t = c.currentTime + 0.02;
+    function tone(at, freq, dur, gain, type) {
+      const o = c.createOscillator(), g = c.createGain();
+      o.type = type || "sine"; o.frequency.setValueAtTime(freq, at);
+      g.gain.setValueAtTime(0.0001, at);
+      g.gain.exponentialRampToValueAtTime(gain || 0.12, at + 0.02);
+      g.gain.exponentialRampToValueAtTime(0.0001, at + dur);
+      o.connect(g).connect(c.destination); o.start(at); o.stop(at + dur + 0.05);
+    }
     if (kind === "alarm") {
       [0, 0.5, 1, 1.5, 2, 2.5].forEach((d, i) => {
         tone(t + d, i % 2 ? 880 : 1180, 0.35, 0.16, "square");
@@ -153,6 +177,44 @@ const NOTIFY = (() => {
       tone(t + 0.18, 1180, 0.16, 0.14, "sine");
       tone(t + 0.4, 988, 0.2, 0.1, "sine");
     }
+  }
+  function beep(kind) {
+    kind = kind === "alarm" ? "alarm" : "message";
+    const n = nativeBridge();
+    if (n && typeof n.playAlert === "function") {
+      let handled = false;
+      try { handled = n.playAlert(kind) !== false; } catch (e) { handled = false; }
+      if (handled) return;
+    }
+    const c = ensure();
+    if (!c) { playWavFallback(); return; }
+    const run = () => {
+      try {
+        if (c.state === "running") { scheduleTones(c, kind); return true; }
+      } catch (e) {}
+      return false;
+    };
+    if (c.state === "suspended" && typeof c.resume === "function") {
+      let done = false;
+      let timer = null;
+      const fail = () => { if (done) return; done = true; playWavFallback(); };
+      const start = () => {
+        if (done) return;
+        done = true;
+        if (timer) clearTimeout(timer);
+        if (!run()) playWavFallback();
+      };
+      timer = setTimeout(fail, 900);
+      try {
+        const p = c.resume();
+        if (p && typeof p.then === "function") {
+          p.then(start).catch(() => { if (timer) clearTimeout(timer); fail(); });
+          return;
+        }
+        if (timer) clearTimeout(timer);
+      } catch (e) { if (timer) clearTimeout(timer); }
+    }
+    if (!run()) playWavFallback();
   }
   async function request() {
     const n = nativeBridge();
@@ -214,6 +276,10 @@ const NOTIFY = (() => {
   /* Create and unlock the audio context on the first interaction. Creating
      it only when the first message arrives is too late: mobile browsers block
      audio that was not started by a tap, so the alert stayed silent. */
+  function unlockAudio() {
+    ensure();
+    preloadAlert();
+  }
   function onChange(fn) {
     const n = nativeBridge();
     if (n && typeof n.onChange === "function") { try { n.onChange(fn); } catch (e) {} }
@@ -222,8 +288,13 @@ const NOTIFY = (() => {
     const n = nativeBridge();
     if (n && typeof n.onClick === "function") { try { n.onClick(fn); } catch (e) {} }
   }
-  document.addEventListener("pointerdown", () => { ensure(); }, { passive: true });
-  document.addEventListener("keydown", () => { ensure(); });
+  document.addEventListener("pointerdown", unlockAudio, { passive: true });
+  document.addEventListener("keydown", unlockAudio);
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) unlockAudio(); });
+  window.addEventListener("revisedesk-native-resume", unlockAudio);
+  window.addEventListener("revisedesk-native-visibility", e => {
+    if (!e || !e.detail || e.detail.visible) unlockAudio();
+  });
   return { supported, permission, request, show, cancel, beep, statusText, onChange, onClick, native: isNative };
 })();
 window.NEO_NOTIFY = NOTIFY;
@@ -415,10 +486,13 @@ function beep() {
 }
 function completeSession() {
   const min = Math.round(T.dur / 60000), subj = T.subject || "General";
-  beep(); NOTIFY.beep("alarm");
-  NOTIFY.show("Focus session complete", min + " minutes of " + subj + " logged. +" + min + " XP", {
+  if (!NOTIFY.native()) beep();
+  NOTIFY.beep("alarm");
+  const focusNotify = {
     tag: "focus-done", data: { url: "./#today" }, requireInteraction: true
-  });
+  };
+  if (NOTIFY.native()) focusNotify.silent = true;
+  NOTIFY.show("Focus session complete", min + " minutes of " + subj + " logged. +" + min + " XP", focusNotify);
   recordSession(min); toast("Session done: " + min + " min logged, +" + min + " XP"); resetTimer();
 }
 function finishEarly() {
@@ -1607,7 +1681,9 @@ function init() {
   $("#notifyTest").addEventListener("click", async () => {
     if (NOTIFY.permission() !== "granted") { await enableNotifications(); return; }
     NOTIFY.beep("message");
-    const ok = await NOTIFY.show("Revise Desk test alert", "Messages, calls and focus timers will look like this. Check your phone's sound and notification settings.", { tag: "test-alert" });
+    const testNotify = { tag: "test-alert" };
+    if (NOTIFY.native()) testNotify.silent = true;
+    const ok = await NOTIFY.show("Revise Desk test alert", "Messages, calls and focus timers will look like this. Check your phone's sound and notification settings.", testNotify);
     if (!ok) { toast("Could not show a notification. Check browser permission."); return; }
     if (NOTIFY.native()) {
       toast("Test notification sent. If you do not see it, check your device's sound and notification settings.");

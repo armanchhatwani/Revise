@@ -14,7 +14,7 @@ Developer: Arman Chhatwani
 - Real arcade games: 2048, Snake, Memory Match and Tic-Tac-Toe, with best scores and XP.
 - Progress tracking, XP, and study streaks.
 - Optional rich chat: direct messages, groups, reactions, replies, forwarding, pinned messages, polls, voice notes, stickers, typing indicators, presence, read receipts, message search, mute/pin/archive and one-to-one calls. Username/password accounts, Google sign-in and guest mode are supported.
-- Real native apps: Android (.apk), Windows (.exe) and Linux (.deb), with fast in-app Google sign-in and a browser fallback.
+- Real native apps: Android (.apk), Windows (.exe) and Linux (.deb), with fast in-app Google sign-in, a browser fallback, native device notifications, update-available checks, and in-app minimize, maximize and close controls on the frameless Linux app.
 
 ## Built-in Tutor
 

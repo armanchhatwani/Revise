@@ -1,6 +1,6 @@
 {
   "name": "revise-desk",
-  "version": "1.14.3",
+  "version": "1.14.4",
   "private": true,
   "description": "Revise Desk study desk: focus timer, planner, built-in tutor, quizzes, real arcade games, streaks, XP and rich chat",
   "main": "server.js",
